@@ -176,6 +176,7 @@ class Spacetime
         double ricci_4_val(int j) const; // Compute the 4D Ricci scalar at a grid point
         double ricci_4_matter(int j) const; // Compute the 4D Ricci scalar via R = -8*Pi*T
         double get_ah_mass() const;
+        void get_ah_charge(double& Q_ah, double& R_ah_areal) const;
 
         bool critical_study; // whether to perform critical study analysis (bisection etc)
         bool critical_gaussian_start = false; // if true (with critical_study), tune perturb_amp using gauss_initialize sequence instead of real_amp

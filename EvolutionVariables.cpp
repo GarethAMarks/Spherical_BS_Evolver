@@ -2443,6 +2443,35 @@ double Spacetime::get_ah_mass() const
     return bss_mpi::sum(contribution);
 }
 
+// Charge enclosed by the apparent horizon from the Gauss flux, Q = R_areal^n sqrt(gamma_zz) E^z (D = 4: n = 2), and the
+// horizon's areal radius. A stable MOTS obeys Q <= R_areal (area >= 4 pi Q^2), with equality for extremal RN.
+void Spacetime::get_ah_charge(double& Q_ah, double& R_ah_areal) const
+{
+    Q_ah = 0.0; R_ah_areal = 0.0;
+    if (!charged || ah_radius < 0.0 || current_slice_ptr == nullptr || n_gridpoints <= 0)
+        return;
+    const double dr_local = R / ((double)n_gridpoints - 1.0);
+    const double frac_idx = ah_radius / dr_local - grid_offset;
+    const int j0 = std::max(0, std::min((int)std::floor(frac_idx), n_gridpoints - 2));
+    const int j1 = j0 + 1;
+    const double lam = frac_idx - j0;
+    double q_c = 0.0, r_c = 0.0;
+    if (j0 >= global_lo && j0 < global_hi)
+    {
+        const auto& s0 = current_slice_ptr->states2[j0];
+        const auto& s1 = current_slice_ptr->states2[j1];
+        const double chi  = (1.0 - lam) * s0.bssn.chi  + lam * s1.bssn.chi;
+        const double h_zz = (1.0 - lam) * s0.bssn.h_zz + lam * s1.bssn.h_zz;
+        const double h_ww = (1.0 - lam) * s0.bssn.h_ww + lam * s1.bssn.h_ww;
+        const double E_z  = (1.0 - lam) * s0.em.E_z    + lam * s1.em.E_z;
+        const double n = D - 2.;
+        r_c = std::sqrt(h_ww / chi) * ah_radius;
+        q_c = pow(r_c, n) * std::sqrt(h_zz / chi) * E_z;
+    }
+    Q_ah = bss_mpi::sum(q_c);
+    R_ah_areal = bss_mpi::sum(r_c);
+}
+
 //computes hamiltonian and momentum constraints and conformal metric determinant
 void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
 {
@@ -3755,7 +3784,7 @@ void Spacetime::evolve()
                 << "   " << "Central dK/dt" << "   " << "freq_central" << "   " << "lapse_central" <<
                 "   " << "complex field energy" << "   " << "real field energy" << "   " << "central 4D ricci scalar" << "   " << "phi_re_central" << "   " << "AH mass" << "   " << "MS mass" << "   " << "MS mass complex field" << "   " << "MS mass real field";
         if (charged)
-            constraints_file << "   " << "Gauss_L2" << "   " << "electric charge Q" << "   " << "EM field energy" << "   " << "Phi_e_central";
+            constraints_file << "   " << "Gauss_L2" << "   " << "electric charge Q" << "   " << "EM field energy" << "   " << "Phi_e_central" << "   " << "AH charge" << "   " << "AH areal radius";
         constraints_file << endl;
     }
 
@@ -3844,6 +3873,8 @@ void Spacetime::evolve()
             const double charge_now = slice_charge(current_slice_ptr);
             const double ah_mass_now = get_ah_mass(); // 0 on non-owners since ah_radius<0 when AH search is off
             const double ms_mass_now = slice_ms_mass(current_slice_ptr, ms_radius_frac); // collective
+            double Q_ah = 0.0, R_ah_areal = 0.0;
+            if (charged) get_ah_charge(Q_ah, R_ah_areal); // collective
             if (mpi_rank == 0)
             {
                 constraints_file << std::setprecision (10) << start_time + dt * time_step << "   " << Ham_L2
@@ -3852,7 +3883,7 @@ void Spacetime::evolve()
                 << "   " << dtK_L2 << "   " << omega_approx << "   " << alpha_central <<
                 "   " << E_phi << "   " << E_psi << "   " << ricci_4 << "   " << phi_re_ctr << "   " << ah_mass_now << "   " << ms_mass_now << "   " << M_ms_phi << "   " << M_ms_psi;
                 if (charged)
-                    constraints_file << "   " << Gauss_L2 << "   " << q_charge * charge_now << "   " << E_em << "   " << slices[n].states2[0].em.Phi_e;
+                    constraints_file << "   " << Gauss_L2 << "   " << q_charge * charge_now << "   " << E_em << "   " << slices[n].states2[0].em.Phi_e << "   " << Q_ah << "   " << R_ah_areal;
                 constraints_file << endl;
             }
         }
