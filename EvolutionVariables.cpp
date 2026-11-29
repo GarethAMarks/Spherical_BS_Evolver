@@ -2472,6 +2472,40 @@ void Spacetime::get_ah_charge(double& Q_ah, double& R_ah_areal) const
     R_ah_areal = bss_mpi::sum(r_c);
 }
 
+// Extraction spheres at coordinate radii flux_z[k]. Charge conservation, d_t(sqrt(gamma) rho_e) + d_i[sqrt(gamma)(alpha J^i - beta^i rho_e)] = 0,
+// gives the outward charge flux through the sphere F = Omega_n W (alpha J^z - beta^z rho_e), with W = z^n sqrt(h_zz h_ww^n) chi^{-(n+1)/2}.
+// Its time integral is independent of the Gauss-law charge Qg = R^n sqrt(gamma_zz) E^z; Mf is the MS mass plus the exterior field energy
+// Qg^2 / (2R) (the RN mass in D = 4). Collective under MPI.
+void Spacetime::flux_extract(BSSNSlice* slice_ptr, double Qg[3], double F[3], double Mf[3])
+{
+    const double n = D - 2.;
+    const double dr_local = slice_ptr->R / ((double)slice_ptr->states2.size() - 1.0);
+    const double Omega_n = 2. * pow(M_PI, 0.5 * (D - 1.)) / tgamma(0.5 * (D - 1.));
+    double loc[9] = {0., 0., 0., 0., 0., 0., 0., 0., 0.};
+    for (int k = 0; k < 3; k++)
+    {
+        int j = (int)std::lround(flux_z[k] / dr_local - grid_offset);
+        j = std::max(1, std::min(j, last_active_j - 6));
+        if (!(j >= global_lo && j < global_hi))
+            continue;
+        const double z = (j + grid_offset) * dr_local;
+        const BSSNState& b = slice_ptr->states2[j].bssn;
+        const CSF& csf = slice_ptr->states2[j].csf;
+        const EMF& em = slice_ptr->states2[j].em;
+        const CSF d_z_csf{slice_ptr->d_z(v_phi_re, j, 1), slice_ptr->d_z(v_phi_im, j, 1), 0.0, 0.0};
+        const double W = pow(z, n) * sqrt(b.h_zz * pow(b.h_ww, n)) * pow(b.chi, -0.5 * (n + 1.));
+        const double Jup = (b.chi / b.h_zz) * chsf_model.current_z(csf, em, d_z_csf);
+        const double rho_e_j = chsf_model.charge_density(csf);
+        const double R_ar = z * sqrt(b.h_ww / b.chi);
+        loc[k] = pow(R_ar, n) * sqrt(b.h_zz / b.chi) * em.E_z;
+        loc[3 + k] = Omega_n / (4. * M_PI) * W * (b.alpha * Jup - b.beta * rho_e_j); // Gaussian units: Q = int rho_e dV
+        loc[6 + k] = ms_mass_at_point(slice_ptr, j) + (D == 4. ? loc[k] * loc[k] / (2. * R_ar) : 0.);
+    }
+    for (int i = 0; i < 9; i++)
+        loc[i] = bss_mpi::sum(loc[i]);
+    for (int k = 0; k < 3; k++) { Qg[k] = loc[k]; F[k] = loc[3 + k]; Mf[k] = loc[6 + k]; }
+}
+
 //computes hamiltonian and momentum constraints and conformal metric determinant
 void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
 {
@@ -2756,6 +2790,9 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "critical_gaussian_start = ", critical_gaussian_start, quiet);
         fill_parameter(current_line, "past_super_time = ", past_super_time, quiet);
         fill_parameter(current_line, "ms_radius_frac = ", ms_radius_frac, quiet);
+        fill_parameter(current_line, "flux_z1 = ", flux_z1, quiet);
+        fill_parameter(current_line, "flux_z2 = ", flux_z2, quiet);
+        fill_parameter(current_line, "flux_z3 = ", flux_z3, quiet);
         fill_parameter(current_line, "ms_bc_radius_frac = ", ms_bc_radius_frac, quiet);
         fill_parameter(current_line, "output_ms_profile = ", output_ms_profile, quiet);
         fill_parameter(current_line, "gamma_constraint_BC = ", gamma_constraint_BC, quiet);
@@ -3785,6 +3822,9 @@ void Spacetime::evolve()
                 "   " << "complex field energy" << "   " << "real field energy" << "   " << "central 4D ricci scalar" << "   " << "phi_re_central" << "   " << "AH mass" << "   " << "MS mass" << "   " << "MS mass complex field" << "   " << "MS mass real field";
         if (charged)
             constraints_file << "   " << "Gauss_L2" << "   " << "electric charge Q" << "   " << "EM field energy" << "   " << "Phi_e_central" << "   " << "AH charge" << "   " << "AH areal radius";
+        if (charged)
+            for (int k = 1; k <= 3; k++)
+                constraints_file << "   " << "Q_gauss(z" << k << ")" << "   " << "Q_flux(z" << k << ")" << "   " << "M_MS+Q^2/2R(z" << k << ")";
         constraints_file << endl;
     }
 
@@ -3867,6 +3907,21 @@ void Spacetime::evolve()
         if (critical_study && ricci_4 > ricci_4_ctr_max && t > 10)
             ricci_4_ctr_max = ricci_4;
 
+        if (charged) // extraction-sphere charge flux: trapezoidal time integral of the outward flux, every step
+        {
+            double F[3];
+            if (time_step == 0)
+                for (int k = 0; k < 3; k++)
+                    if (flux_z[k] < 0.) { flux_z[k] = (k == 0 ? (flux_z1 > 0 ? flux_z1 : 0.3 * R) : k == 1 ? (flux_z2 > 0 ? flux_z2 : 0.5 * R) : (flux_z3 > 0 ? flux_z3 : 0.8 * R)); if (mpi_rank == 0) cout << "flux extraction radius " << k + 1 << ": z = " << flux_z[k] << endl; }
+            flux_extract(current_slice_ptr, flux_Qg, F, flux_M);
+            for (int k = 0; k < 3; k++)
+            {
+                if (time_step == 0) { flux_Q0[k] = flux_Qg[k]; flux_int[k] = 0.; }
+                else flux_int[k] += 0.5 * (F[k] + flux_prev[k]) * dt;
+                flux_prev[k] = F[k];
+            }
+        }
+
         if (time_step % write_CN_interval == 0) //write time-dependent diagnostics to constraint_norms.dat
         {
             compute_scalar_energies(current_slice_ptr);
@@ -3884,6 +3939,9 @@ void Spacetime::evolve()
                 "   " << E_phi << "   " << E_psi << "   " << ricci_4 << "   " << phi_re_ctr << "   " << ah_mass_now << "   " << ms_mass_now << "   " << M_ms_phi << "   " << M_ms_psi;
                 if (charged)
                     constraints_file << "   " << Gauss_L2 << "   " << q_charge * charge_now << "   " << E_em << "   " << slices[n].states2[0].em.Phi_e << "   " << Q_ah << "   " << R_ah_areal;
+                if (charged)
+                    for (int k = 0; k < 3; k++)
+                        constraints_file << "   " << std::setprecision(12) << flux_Qg[k] << "   " << flux_Q0[k] - flux_int[k] << "   " << flux_M[k] << std::setprecision(10);
                 constraints_file << endl;
             }
         }

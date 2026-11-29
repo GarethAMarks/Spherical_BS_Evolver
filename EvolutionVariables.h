@@ -150,7 +150,8 @@ class Spacetime
         // (R = evolution-domain outer radius) and is collective under MPI.
         double ms_mass_at_point(BSSNSlice* slice_ptr, int j);
         double slice_ms_mass(BSSNSlice* slice_ptr, double r_frac);
-        double ms_radius_frac = 0.25;   // extraction radius of the reported MS mass (constraint_norms.dat, supercritical.dat)
+        double ms_radius_frac = 0.25;
+        double flux_z1 = -1., flux_z2 = -1., flux_z3 = -1.; // extraction radii (coordinate z) for the charge-flux diagnostic; <0: 0.3, 0.5, 0.8 of the evolved radius   // extraction radius of the reported MS mass (constraint_norms.dat, supercritical.dat)
         double ms_bc_radius_frac = 0.8; // extraction radius of the MS mass M_bc used in the Sommerfeld asymptotics
         bool output_ms_profile = 0;     // if true, write the MS mass profile and its complex/real-field parts (cumulative from the
                                         // centre) as the last three columns of Diagnostics.dat
@@ -177,6 +178,11 @@ class Spacetime
         double ricci_4_matter(int j) const; // Compute the 4D Ricci scalar via R = -8*Pi*T
         double get_ah_mass() const;
         void get_ah_charge(double& Q_ah, double& R_ah_areal) const;
+        // extraction spheres (charged runs): Gauss charge, outward matter-charge flux and MS + field mass at z = flux_z[k]
+        void flux_extract(BSSNSlice* slice_ptr, double Qg[3], double F[3], double Mf[3]);
+        double flux_z[3] = {-1., -1., -1.};
+        double flux_Q0[3] = {0., 0., 0.}, flux_int[3] = {0., 0., 0.}, flux_prev[3] = {0., 0., 0.};
+        double flux_Qg[3] = {0., 0., 0.}, flux_M[3] = {0., 0., 0.};
 
         bool critical_study; // whether to perform critical study analysis (bisection etc)
         bool critical_gaussian_start = false; // if true (with critical_study), tune perturb_amp using gauss_initialize sequence instead of real_amp
