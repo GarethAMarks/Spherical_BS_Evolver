@@ -145,6 +145,11 @@ class BosonStar
         double ft_av_quad = 0., ft_av_lin = 0., ft_av_cs = 0.1; // artificial viscosity on the normal fluid
         int ft_hrsc = 0;                 // 1: HRSC (LLF + MC) transport for the normal fluid
         double ft_hrsc_cmax = 1.;
+        double ft_hrsc_csafety = 1.;
+        int ft_hrsc_energy = 0;
+        double ft_excise_frac = 0.;
+        int ft_atm_reset = 0;
+        double ft_T_cap = 0.;            // ft_hrsc = 2: low-density cells recovering T > ft_T_cap are reset to the atmosphere            // ft_hrsc = 2: reset sub-floor normal-fluid cells to vacuum every step      // >0: remove the normal fluid inside ft_excise_frac * (apparent-horizon radius)          // ft_hrsc = 2: evolve the normal-fluid energy instead of the entropy (Sigma slot)     // ft_hrsc = 2: factor on the characteristic-speed bound of the LLF flux
         int ft_theta_implicit = 0;
         double ft_theta_pole_p = 0.;     // >0: implicit conversion rate enhanced by (c^2/B)^p near the Landau pole      // 1: theta_1 conversion applied implicitly (operator split) after each step
         double ft_B_floor = 0.;         // convex floor on phonon B factor (evolution only)

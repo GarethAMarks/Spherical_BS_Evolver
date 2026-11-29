@@ -283,7 +283,7 @@ bool FiniteTempMatter::recover(const FTM& U, double floor, const BSSNState& b, d
         const double w = T * th.s + mu * th.n;
         const double Ups = s2 + th.dUps;
         r[0] = W * th.n / U.N_N - 1.;
-        r[1] = W * th.s / U.Sigma - 1.;
+        r[1] = hrsc_energy ? ((w * W * W - th.P_th) / U.Sigma - 1.) : (W * th.s / U.Sigma - 1.);
         // P_z = w W^2 g_zz v = w W^2 sqrt(g_zz) u, scaled by the enthalpy density W w ~ T Sigma + mu N_N
         r[2] = (w * W * W * std::sqrt(g_zz) * u - U.P_z) / (std::sqrt(g_zz) * max(1e-300, T * U.Sigma + mu * U.N_N));
         r[3] = (-Ups * Pi - U.N_S) / scale_S;
@@ -348,12 +348,34 @@ bool FiniteTempMatter::recover(const FTM& U, double floor, const BSSNState& b, d
 
 // ---------------------------------------------------------------------------------------------------------------------
 
+// normal-fluid (adiabatic, fixed s/n and fixed condensate) sound speed^2 c_n^2 = (dP/de)_{s/n}; 1 if undefined
+double FiniteTempMatter::normal_sound_speed2(double T, double mu, double s2, double Xi) const
+{
+    const FiniteTempEoS::Thermo t0 = eos.thermal(T, mu, s2, Xi);
+    if (!(t0.s > 0.) || !(t0.n > 0.)) return 1.;
+    const double hT = 1e-5 * T, hm = 1e-5 * max(1e-3, std::abs(mu));
+    const FiniteTempEoS::Thermo tp = eos.thermal(T + hT, mu, s2, Xi), tm = eos.thermal(T - hT, mu, s2, Xi);
+    const FiniteTempEoS::Thermo up = eos.thermal(T, mu + hm, s2, Xi), um = eos.thermal(T, mu - hm, s2, Xi);
+    const double s_T = (tp.s - tm.s) / (2. * hT), n_T = (tp.n - tm.n) / (2. * hT);
+    const double s_m = (up.s - um.s) / (2. * hm), n_m = (up.n - um.n) / (2. * hm);
+    const double x = t0.s / t0.n;
+    const double dT = s_m - x * n_m, dm = -(s_T - x * n_T); // d(s/n) = 0
+    const double dP = t0.s * dT + t0.n * dm;
+    const double de = T * (s_T * dT + s_m * dm) + mu * (n_T * dT + n_m * dm);
+    const double c2 = dP / de;
+    return (std::isfinite(c2) && c2 > 0.) ? min(1., c2) : 1.;
+}
+
 void FiniteTempMatter::prepare(BSSNSlice* slice)
 {
     const int N = (int)slice->states2.size();
     pts.resize(N);
     f_sigma.resize(N); f_T.resize(N); f_mu.resize(N);
     coef_S.resize(N); flux_S.resize(N); atm.assign(N, 0); bath.assign(N, 0); atm_w.assign(N, 0.); vel_V.assign(N, 0.); av_Q.assign(N, 0.); av_theta.assign(N, 0.); flux_N.resize(N); flux_Sig.resize(N); flux_P.resize(N);
+    f_aPv.assign(N, 0.); flux_E.assign(N, 0.); f_aPi.assign(N, 0.);
+    f_aP.assign(N, 0.); f_lam.assign(N, 0.); f_s2.assign(N, 0.); f_Xi.assign(N, 0.);
+    hrsc_c2p_reset = 0;
+    const bool hr2 = (hrsc_mode == 2);
     if ((int)guess.size() != N) guess.assign(N, Point{});
 
     for (int j = 0; j < N; j++)
@@ -408,22 +430,29 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
             coef_S[j] = alpha * g_ZZ;
             flux_S[j] = coef_S[j] * cross;
             flux_N[j] = flux_Sig[j] = flux_P[j] = 0.;
+            vel_V[j] = -b.beta;
+            f_lam[j] = std::abs(b.beta);
+            f_aPi[j] = alpha * p.Pi;
+            f_s2[j] = s2; f_Xi[j] = p.Xi;
             continue;
         }
 
         Point p = guess[j];
         double res = 0.;
         bath[j] = (sig < fluid_sigma_min) && j < (int)T_alpha0.size() && T_alpha0[j] > 0.;
+        if (hr2) { s.ftm.N_N = max(0., s.ftm.N_N); s.ftm.Sigma = max(0., s.ftm.Sigma); } // positivity (round-off level)
+        if (excise_r > 0. && ((double)j + st->grid_offset) * st->dr < excise_r) { s.ftm.N_N = 0.; s.ftm.Sigma = 0.; s.ftm.P_z = 0.; }
         fluid_atm[j] = !(s.ftm.N_N > floor) || !(s.ftm.Sigma > floor) || bath[j];
         // smooth taper of the normal-fluid evolution between floor and fluid_atm_taper * floor (1 = hard switch)
         if (fluid_atm[j]) atm_w[j] = 0.;
-        else if (fluid_atm_taper > 1.)
+        else if (fluid_atm_taper > 1. && !hr2)
         {
             const double x = min(1., max(0., (s.ftm.N_N / floor - 1.) / (fluid_atm_taper - 1.)));
             atm_w[j] = x * x * (3. - 2. * x);
         }
         else atm_w[j] = 1.;
         if (fluid_atm[j]) s.ftm.P_z = 0.;
+        if (fluid_atm[j] && hr2 && atm_reset && !bath[j]) { s.ftm.N_N = 0.; s.ftm.Sigma = 0.; }
         if (bath[j])
         {
             // 1D Newton for Pi at T = T_bath, mu = mu_bath, v = 0: -Upsilon(T, mu, Xi(Pi)) Pi = N_S
@@ -449,12 +478,26 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
         }
         else if (!recover(s.ftm, floor, b, sig, dz_sigma, dz_psi, s.ftm.K_sigma, p, res))
         {
-            c2p_failures++;
+            if (hr2 && s.ftm.N_N < 10. * floor)
+            {
+                // a barely resolved cell next to the vacuum edge: reset it to the atmosphere (keeps N_N, Sigma; drops P_z)
+                hrsc_c2p_reset++;
+                p.T = 0.; p.v = 0.; p.Pi = (s2 > 1e-300) ? -s.ftm.N_S / s2 : 0.; p.mu = -p.Pi; res = 0.;
+                fluid_atm[j] = 1; atm_w[j] = 0.; s.ftm.P_z = 0.;
+            }
+            else c2p_failures++;
             static const bool dbg = std::getenv("FT_C2P_DEBUG") != nullptr;
             if (dbg)
                 std::cerr << "[c2p fail] j=" << j << " sigma=" << sig << " N_N=" << s.ftm.N_N << " Sigma=" << s.ftm.Sigma
                           << " N_S=" << s.ftm.N_S << " P_z=" << s.ftm.P_z << " -> T=" << p.T << " mu=" << p.mu << " Pi=" << p.Pi
                           << " v=" << p.v << " res=" << res << '\n';
+        }
+        if (hr2 && T_cap > 0. && !fluid_atm[j] && p.T > T_cap && s.ftm.N_N < 1e-2 * max_NN)
+        {
+            hrsc_c2p_reset++;
+            p.T = 0.; p.v = 0.; p.Pi = (s2 > 1e-300) ? -s.ftm.N_S / s2 : 0.; p.mu = -p.Pi; res = 0.;
+            fluid_atm[j] = 1; atm_w[j] = 0.; s.ftm.P_z = 0.;
+            if (atm_reset) { s.ftm.N_N = 0.; s.ftm.Sigma = 0.; }
         }
         if (std::isfinite(res)) max_c2p_res = max(max_c2p_res, res);
         guess[j] = p;
@@ -467,7 +510,7 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
         p.P_th = th.P_th; p.s = th.s; p.n = th.n; p.dF = th.dF; p.dUps = th.dUps;
         p.w = p.T * p.s + p.mu * p.n;
         p.Ups = s2 + th.dUps;
-        if (bath[j]) { s.ftm.N_N = p.n; s.ftm.Sigma = p.s; }
+        if (bath[j]) { s.ftm.N_N = p.n; s.ftm.Sigma = hrsc_energy ? (p.w - p.P_th) : p.s; }
         if (theta1 > 0. && !fluid_atm[j] && p.T > 0.)
         {
             p.J = p.W * (p.Pi + p.v * dz_psi) + p.mu;
@@ -496,6 +539,24 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
         flux_N[j] = alpha * s.ftm.N_N * p.v;
         flux_Sig[j] = alpha * s.ftm.Sigma * p.v;
         flux_P[j] = alpha * s.ftm.P_z * p.v;
+        f_s2[j] = s2; f_Xi[j] = p.Xi;
+        if (hr2)
+        {
+            f_aP[j] = alpha * p.P_th;
+            f_aPv[j] = alpha * p.P_th * p.v;
+            flux_E[j] = alpha * p.w * p.W * p.W * p.v;
+            f_aPi[j] = alpha * p.Pi;
+            double lam = std::abs(vel_V[j]);
+            if (!fluid_atm[j] && p.T > 0.)
+            {
+                const double cs2 = normal_sound_speed2(p.T, p.mu, s2, p.Xi);
+                const double c = std::sqrt(min(1., max(0., cs2)));
+                const double u = std::sqrt(g_zz) * p.v;
+                const double lp = (u + c) / (1. + u * c), lm = (u - c) / (1. - u * c);
+                lam = max(std::abs(alpha * lp / std::sqrt(g_zz) - b.beta), std::abs(alpha * lm / std::sqrt(g_zz) - b.beta));
+            }
+            f_lam[j] = lam;
+        }
     }
 
     // artificial bulk viscosity on the normal fluid (von Neumann-Richtmyer + linear term), active only in compression:
@@ -540,7 +601,7 @@ void FiniteTempMatter::initialize_static(BSSNSlice& slice, const std::vector<Fin
         s.ftm.K_sigma = 0.;
         s.ftm.N_S = (s2 + th.dUps) * mu;
         s.ftm.N_N = th.n;
-        s.ftm.Sigma = th.s;
+        s.ftm.Sigma = hrsc_energy ? (T * th.s + mu * th.n - th.P_th) : th.s;
         s.ftm.P_z = 0.;
         guess[j].T = T; guess[j].mu = mu; guess[j].v = 0.; guess[j].Pi = -mu;
         T_alpha0[j] = T * s.bssn.alpha;
@@ -633,9 +694,56 @@ FTM FiniteTempMatter::rhs(BSSNSlice* slice, int j, double z, double d_z_alpha, d
         return (Fp - Fm) / stn.h;
     };
     const double geo = (z > min_z) ? (g_ln + d / z) : g_ln;
+    const bool fv2 = (hrsc_mode == 2) && stn.outer_pos == 0 && !stn.flip0 && !stn.flip1 && z > min_z;
+    // mode 2: interface fluxes (N_N, Sigma, P_z) between stencil points kL and kL + 1
+    auto llf2 = [&](int kL, double F[3]) {
+        double q[5][7];
+        for (int k = 0; k < 5; k++)
+        {
+            const int jj = stn.J[k];
+            const FTM& U = slice->states2[jj].ftm;
+            q[k][0] = U.N_N; q[k][1] = U.Sigma; q[k][2] = U.P_z; q[k][3] = vel_V[jj]; q[k][4] = f_aP[jj]; q[k][5] = f_lam[jj];
+            q[k][6] = f_aPv[jj];
+        }
+        double L[7], R[7];
+        for (int c = 0; c < 7; c++)
+        {
+            const double sl = mc(q[kL][c] - q[kL - 1][c], q[kL + 1][c] - q[kL][c]);
+            const double sr = mc(q[kL + 1][c] - q[kL][c], q[kL + 2][c] - q[kL + 1][c]);
+            L[c] = q[kL][c] + 0.5 * sl;
+            R[c] = q[kL + 1][c] - 0.5 * sr;
+        }
+        const double a = hrsc_csafety * max(q[kL][5], q[kL + 1][5]);
+        for (int c = 0; c < 3; c++)
+        {
+            // pressure work in the energy flux: alpha P_th v
+            const double PL = (c == 2) ? L[4] : ((c == 1 && hrsc_energy) ? L[6] : 0.);
+            const double PR = (c == 2) ? R[4] : ((c == 1 && hrsc_energy) ? R[6] : 0.);
+            const double FL = L[3] * L[c] + PL;
+            const double FR = R[3] * R[c] + PR;
+            F[c] = 0.5 * (FL + FR) - 0.5 * a * (R[c] - L[c]);
+        }
+    };
+    double dF2[3] = {0., 0., 0.};
+    if (fv2)
+    {
+        double Fp[3], Fm[3];
+        llf2(2, Fp); llf2(1, Fm);
+        for (int c = 0; c < 3; c++) dF2[c] = (Fp[c] - Fm[c]) / stn.h;
+    }
 
     // normal number and entropy
-    if (fv)
+    if (fv2)
+    {
+        r.N_N = alpha * K * s.ftm.N_N - (dF2[0] + d_z_beta * s.ftm.N_N) - flux_N[j] * geo;
+        r.Sigma = alpha * K * s.ftm.Sigma - (dF2[1] + d_z_beta * s.ftm.Sigma) - (hrsc_energy ? flux_E[j] : flux_Sig[j]) * geo;
+    }
+    else if (hrsc_energy)
+    {
+        r.N_N = beta * slice->d_z(v_N_N, j, 1) + alpha * K * s.ftm.N_N - div_odd(flux_N);
+        r.Sigma = beta * slice->d_z(v_Sigma, j, 1) + alpha * K * s.ftm.Sigma - div_odd(flux_E);
+    }
+    else if (fv)
     {
         const double dN = fv_flux_dz([](const FTM& U) { return U.N_N; }, false);
         const double dS = fv_flux_dz([](const FTM& U) { return U.Sigma; }, false);
@@ -656,13 +764,22 @@ FTM FiniteTempMatter::rhs(BSSNSlice* slice, int j, double z, double d_z_alpha, d
     const double wW2 = p.w * p.W * p.W;
     const double transport_P = fv ? (-fv_flux_dz([](const FTM& U) { return U.P_z; }, true) - flux_P[j] * geo)
                                   : (beta * slice->d_z(v_P_z, j, 1) - div_even(flux_P) + s.ftm.P_z * d_z_beta);
+    if (fv2)
+    {
+        // conservative form: -alpha (s T' + n mu') = -(alpha P_th)' + P_th alpha' + alpha (dF (sigma^2)' - dUps Xi') / 2,
+        // with (alpha P_th)' in the finite-volume flux difference
+        const double s2z = deriv(slice, f_s2, j, 1, false), Xiz = deriv(slice, f_Xi, j, 1, false);
+        r.P_z = -dF2[2] - flux_P[j] * geo + alpha * K * s.ftm.P_z + 0.5 * alpha * wW2 * p.v * p.v * dz_gzz
+                - (wW2 - p.P_th) * d_z_alpha + 0.5 * alpha * (p.dF * s2z - p.dUps * Xiz);
+    }
+    else
     r.P_z = transport_P + alpha * K * s.ftm.P_z
             + 0.5 * alpha * wW2 * p.v * p.v * dz_gzz - wW2 * d_z_alpha - alpha * (p.s * Tz + p.n * muz);
     if (av_quad > 0. || av_lin > 0.)
     {
         // viscous pressure force and the matching entropy production Q (-theta) / T >= 0
         r.P_z -= alpha * deriv(slice, av_Q, j, 1, false);
-        if (p.T > 0.) r.Sigma += alpha * av_Q[j] * (-av_theta[j]) / p.T;
+        if (p.T > 0. && !hrsc_energy) r.Sigma += alpha * av_Q[j] * (-av_theta[j]) / p.T;
     }
     if (p.theta > 0.)
     {
@@ -670,10 +787,31 @@ FTM FiniteTempMatter::rhs(BSSNSlice* slice, int j, double z, double d_z_alpha, d
         const double c = alpha * p.theta * p.J;
         r.N_S += c;
         r.N_N -= c;
-        r.Sigma += c * p.J / p.T;
+        r.Sigma += hrsc_energy ? c * p.Pi : c * p.J / p.T; // energy: -n.f with f^nu = -theta J d^nu psi
         r.P_z -= c * p.dz_psi;
     }
-    if (fluid_atm[j]) { r.N_N = 0.; r.Sigma = 0.; r.P_z = 0.; }
+    if (hrsc_energy)
+    {
+        // E = w W^2 - P_th: alpha K_ij S^ij - S^z alpha' + alpha (-n.f), f^nu = (dF d^nu sigma^2 - dUps d^nu Xi) / 2
+        const double K_zz = (b.A_zz + b.h_zz * K / (D - 1.)) / chi;
+        const double Sz = wW2 * p.v;
+        r.Sigma += alpha * (wW2 * K_zz * p.v * p.v + p.P_th * K) - Sz * d_z_alpha;
+        if (!fluid_atm[j])
+        {
+            const double n_s2 = -4. * sig * s.ftm.K_sigma;                    // n.d sigma^2 (d_t sigma = beta sigma' - 2 alpha K_sigma)
+            const double n_NS = (r.N_S - beta * slice->d_z(v_N_S, j, 1)) / alpha; // n.d N_S
+            const double n_Pi = -(n_NS + p.Pi * n_s2) / max(1e-300, p.Ups);
+            const double psz = p.dz_psi;
+            const double K_ZZ = g_ZZ * g_ZZ * K_zz;
+            const double aPiz = deriv(slice, f_aPi, j, 1, false);
+            const double n_gZZ = 2. * K_ZZ - 2. * g_ZZ * d_z_beta / alpha;
+            const double n_psz = (aPiz + d_z_beta * psz) / alpha;
+            const double n_Xi = -2. * p.Pi * n_Pi + n_gZZ * psz * psz + 2. * g_ZZ * psz * n_psz;
+            r.Sigma += alpha * (-0.5 * p.dF * n_s2 + 0.5 * p.dUps * n_Xi);
+        }
+    }
+    if (fluid_atm[j] && fv2) r.P_z = 0.; // evolved atmosphere: N_N, Sigma keep their flux updates, v = 0
+    else if (fluid_atm[j]) { r.N_N = 0.; r.Sigma = 0.; r.P_z = 0.; }
     else if (atm_w[j] < 1.) { r.N_N *= atm_w[j]; r.Sigma *= atm_w[j]; r.P_z *= atm_w[j]; }
     return r;
 }
@@ -742,7 +880,7 @@ void FiniteTempMatter::relax_conversion(BSSNSlice* slice, double h)
             return k0 * min(1e12, std::pow(c2 / B, theta_pole_p));
         };
         const double J0 = p0.W * (p0.Pi + p0.v * p0.dz_psi) + p0.mu;
-        const double JT0 = J0 / p0.T;
+        const double JT0 = hrsc_energy ? p0.Pi : J0 / p0.T; // energy form: dE = Pi dd
         FTM Ubest = U0;
         // evaluate g(d) = d - k J(U(d)); jt is the entropy factor J/T used for Sigma (trapezoidal in d)
         auto eval = [&](double d, double& g, double& jt, FTM& U) -> bool
@@ -760,7 +898,7 @@ void FiniteTempMatter::relax_conversion(BSSNSlice* slice, double h)
                 if (!(q.T > 0.)) return false;
                 const double W = 1. / std::sqrt(1. - min(1. - 1e-15, g_zz * q.v * q.v));
                 const double J = W * (q.Pi + q.v * p0.dz_psi) + q.mu;
-                JT1 = J / q.T;
+                JT1 = hrsc_energy ? q.Pi : J / q.T;
                 const double gzz_inv = 1. / g_zz;
                 g = d - rate_k(q, -q.Pi * q.Pi + gzz_inv * p0.dz_psi * p0.dz_psi) * J;
             }

@@ -89,6 +89,26 @@ public:
     std::vector<double> av_Q, av_theta;
     bool hrsc = false;        // finite-volume LLF + MC transport for N_N, Sigma, P_z
     double hrsc_cmax = 1.;    // LLF wave-speed bound added to |V| (times alpha)
+    // hrsc_mode 2: conservative shock-capturing scheme for the normal fluid (see rhs()): the thermal pressure is moved into
+    // the momentum flux, F = (V N_N, V Sigma, V P_z + alpha P_th); MC-limited reconstruction (positivity preserving for N_N,
+    // Sigma) and a local Lax-Friedrichs flux with the normal-fluid characteristic speeds (v +- c_n)/(1 +- v c_n);
+    // sub-floor cells are not frozen but keep receiving the fluxes of N_N and Sigma (evolved atmosphere, v = 0).
+    int hrsc_mode = 0;
+    // fluid excision: inside z < excise_r (set from the apparent horizon) the normal fluid is removed (T = 0, N_N = Sigma = P_z = 0)
+    double excise_r = -1.;
+    bool atm_reset = false;
+    double T_cap = 0.; // hrsc_mode 2, >0: a recovered state with T > T_cap in a low-density cell (N_N < 1e-2 max N_N) is unphysical -> atmosphere // hrsc_mode 2: sub-floor cells reset to vacuum (N_N = Sigma = 0) instead of accumulating flux
+    double excise_frac = 0.; // excise_r = excise_frac * AH radius once a horizon exists (0 = off)
+    // hrsc_mode 2 only: the Sigma slot carries the normal-fluid Eulerian energy density E = w W^2 - P_th instead of the
+    // entropy density, so that shocks obey the energy (Rankine-Hugoniot) jump conditions and produce entropy. The energy
+    // exchange with the condensate is -n.f, f^nu = (dF d^nu sigma^2 - dUps d^nu Xi)/2; its d_t Pi_psi uses
+    // d_t N_S = -Upsilon d_t Pi - Pi d_t sigma^2 (the d_t dUps term, O(dUps^2), is dropped).
+    bool hrsc_energy = false;
+    std::vector<double> f_aPv, flux_E, f_aPi; // alpha P_th v, alpha w W^2 v, alpha Pi
+    double hrsc_csafety = 1.; // multiplies the characteristic-speed bound in the LLF flux
+    std::vector<double> f_aP, f_lam, f_s2, f_Xi; // alpha P_th, max |coordinate characteristic speed|, sigma^2, Xi
+    int hrsc_c2p_reset = 0;   // mode 2: low-density points reset to the atmosphere after a failed recovery (last prepare)
+    double normal_sound_speed2(double T, double mu, double s2, double Xi) const;
     std::vector<double> vel_V; // alpha v - beta
     double fluid_atm_frac = 1e-6; // fluid atmosphere: N_N < fluid_atm_frac * max N_N -> normal fluid frozen, v = 0
     // heat bath: where sigma < fluid_sigma_min (outer gas region of the convex crossover) the normal component is not evolved;

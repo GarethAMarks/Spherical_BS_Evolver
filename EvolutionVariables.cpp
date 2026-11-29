@@ -1,3 +1,4 @@
+#include <cstdlib>
 #ifndef EVOLUTIONVARIABLES_CPP_
 #define EVOLUTIONVARIABLES_CPP_
 
@@ -706,6 +707,8 @@ void Spacetime::apply_damping_at_point(int j,
     if (use_CCZ4 && KO_chi_outer_frac > 0.)
         damping_corr.bssn.chi *= chi_ko_w[j];
 
+    // conservative normal-fluid scheme: the finite-volume fluxes carry the dissipation; KO would break positivity of N_N, Sigma
+    if (ft_evolve && ft_model.hrsc_mode == 2) { damping_corr.ftm.N_N = 0.; damping_corr.ftm.Sigma = 0.; damping_corr.ftm.P_z = 0.; }
     rhs_states2[j] = rhs_states2[j] + damping_corr;
 
     if (use_CCZ4 && rhs_theta.size() == static_cast<size_t>(n_gridpoints))
@@ -3592,7 +3595,13 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         ft_model.theta_implicit = (boson_star.ft_theta_implicit != 0);
         ft_model.theta_pole_p = boson_star.ft_theta_pole_p;
         ft_model.fluid_atm_taper = boson_star.ft_fluid_atm_taper;
-        ft_model.hrsc = (boson_star.ft_hrsc != 0);
+        ft_model.hrsc = (boson_star.ft_hrsc == 1);
+        ft_model.hrsc_mode = boson_star.ft_hrsc;
+        ft_model.excise_frac = boson_star.ft_excise_frac;
+        ft_model.atm_reset = (boson_star.ft_atm_reset != 0);
+        ft_model.T_cap = boson_star.ft_T_cap;
+        ft_model.hrsc_csafety = boson_star.ft_hrsc_csafety;
+        ft_model.hrsc_energy = (boson_star.ft_hrsc == 2 && boson_star.ft_hrsc_energy != 0);
         ft_model.av_quad = boson_star.ft_av_quad; ft_model.av_lin = boson_star.ft_av_lin; ft_model.av_cs = boson_star.ft_av_cs;
         ft_model.fluid_atm_fixed = (boson_star.ft_fluid_atm_fixed != 0);
         ft_model.hrsc_cmax = boson_star.ft_hrsc_cmax;
@@ -3889,6 +3898,7 @@ void Spacetime::evolve()
         {
             double ah_radius_old = ah_radius;
             ah_radius = apparent_horizon_search(current_slice_ptr);
+            if (ft_evolve && ft_model.excise_frac > 0. && ah_radius > 0.) ft_model.excise_r = ft_model.excise_frac * ah_radius;
             if ( ah_radius_old < 0. && ah_radius > 0. && !critical_study && mpi_rank == 0)
                 cout << "Apparent horizon found at radius " << ah_radius << " at time " << t + dt << endl;
         }
@@ -3910,6 +3920,13 @@ void Spacetime::evolve()
             last_checkpoint_time = (int)std::floor(t);
         }
 
+        // debugging: dense dumps (every 2 steps) after t = FT_DUMP_FROM
+        if (std::getenv("FT_DUMP_FROM") && t >= std::atof(std::getenv("FT_DUMP_FROM")))
+        {
+            std::string tag = "s" + std::to_string(time_step);
+            write_current_slice("SliceData_" + tag + ".dat");
+            if (ft_evolve) write_ft_slice(current_slice_ptr, "FTSliceData_" + tag + ".dat");
+        }
         //write dump files at multiples of dump_time
         if (dump_time > 0)
         {
@@ -3931,6 +3948,33 @@ void Spacetime::evolve()
         if ((time_step + 1) % 10 == 0 && !run_quietly && mpi_rank == 0)
             cout << "Time step " << time_step + 1 << " complete! t = " << t << endl;
 
+        if (std::getenv("FT_NAN_DUMP") && ft_evolve)
+        {
+            static bool reported = false;
+            for (int j = 0; j < (int)slices[n + 1].states2.size() && !reported; j++)
+            {
+                const State& q = slices[n + 1].states2[j];
+                const double vals[9] = {q.csf.phi_re, q.csf.phi_im, q.ftm.K_sigma, q.ftm.N_S, q.ftm.N_N, q.ftm.Sigma, q.ftm.P_z, q.bssn.K, q.bssn.alpha};
+                for (int k = 0; k < 9; k++)
+                    if (!std::isfinite(vals[k]))
+                    {
+                        reported = true;
+                        cout << "first non-finite: step " << time_step << " t = " << t << " j = " << j << " var " << k << endl;
+                        const State& o = slices[n].states2[j];
+                        for (int jj = max(0, j - 4); jj <= j + 4; jj++)
+                        {
+                            const State& w = slices[n].states2[jj];
+                            const FiniteTempMatter::Point& pp = ft_model.pts[jj];
+                            cout << "  prev j=" << jj << " phi=" << w.csf.phi_re << "," << w.csf.phi_im << " Ks=" << w.ftm.K_sigma << " NS=" << w.ftm.N_S
+                                 << " NN=" << w.ftm.N_N << " Sg=" << w.ftm.Sigma << " Pz=" << w.ftm.P_z << " T=" << pp.T << " mu=" << pp.mu << " v=" << pp.v
+                                 << " Pi=" << pp.Pi << " Ups=" << pp.Ups << " atm=" << (int)ft_model.atm[jj] << (int)ft_model.fluid_atm[jj]
+                                 << " alpha=" << w.bssn.alpha << " chi=" << w.bssn.chi << endl;
+                        }
+                        (void)o;
+                        break;
+                    }
+            }
+        }
         // Collective NaN check: any rank sees a NaN in its owned chi -> abort together.
         bool local_nan = false;
         for (int j = owned_begin(); j < owned_end() && !local_nan; j++)
@@ -3938,6 +3982,14 @@ void Spacetime::evolve()
         if (bss_mpi::any(local_nan))
         {
             if (mpi_rank == 0) cout << "chi became nan on step " << time_step << endl;
+            if (std::getenv("FT_NAN_DUMP") && ft_evolve)
+            {
+                int jn = -1;
+                for (int j = 0; j < (int)slices[n + 1].states2.size() && jn < 0; j++)
+                    if (std::isnan(slices[n + 1].states2[j].bssn.chi)) jn = j;
+                cout << "first nan chi at j = " << jn << " z = " << (jn + grid_offset) * dr << endl;
+                write_ft_slice(&slices[n]); // last finite slice -> FTSliceData.dat
+            }
             if (critical_study && (super_detect_time >= 0.0 || ah_radius > 0.))
             {
                 if (mpi_rank == 0) cout << "Horizon was detected before nan appeared; recording run as supercritical." << endl;

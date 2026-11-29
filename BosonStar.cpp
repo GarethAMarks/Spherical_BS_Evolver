@@ -138,6 +138,11 @@ void BosonStar::read_parameters(bool quiet)
         fill_parameter(current_line, "ft_av_cs = ", ft_av_cs, quiet);
         fill_parameter(current_line, "ft_fluid_atm_fixed = ", ft_fluid_atm_fixed, quiet);
         fill_parameter(current_line, "ft_hrsc_cmax = ", ft_hrsc_cmax, quiet);
+        fill_parameter(current_line, "ft_hrsc_csafety = ", ft_hrsc_csafety, quiet);
+        fill_parameter(current_line, "ft_hrsc_energy = ", ft_hrsc_energy, quiet);
+        fill_parameter(current_line, "ft_excise_frac = ", ft_excise_frac, quiet);
+        fill_parameter(current_line, "ft_atm_reset = ", ft_atm_reset, quiet);
+        fill_parameter(current_line, "ft_T_cap = ", ft_T_cap, quiet);
         fill_parameter(current_line, "ft_fluid_atm_taper = ", ft_fluid_atm_taper, quiet);
         fill_parameter(current_line, "ft_max_residual = ", ft_max_residual, quiet);
     }
