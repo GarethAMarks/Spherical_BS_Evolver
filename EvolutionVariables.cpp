@@ -684,6 +684,8 @@ void Spacetime::apply_damping_at_point(int j,
 
     const double h = dr * res_fac;
     const double d_mult = damping_factor * ((h * h * h * h * h) / 64.0);
+    // separate KO strength for the Maxwell variables (em_damping_factor < 0: same as damping_factor)
+    const double em_mult = ((em_damping_factor < 0.) ? damping_factor : em_damping_factor) * ((h * h * h * h * h) / 64.0);
 
     // references for State stencil
     State& sJ0 = slice_ptr->states2[J[0]];
@@ -694,7 +696,13 @@ void Spacetime::apply_damping_at_point(int j,
     State& sJ5 = slice_ptr->states2[J[5]];
     State& sJ6 = slice_ptr->states2[J[6]];
 
-    State damping_corr = d_mult * sevenPointDeriv(h, 6, sJ0, sJ1, sJ2, sJ3, sJ4, sJ5, sJ6);
+    const State ko_raw = sevenPointDeriv(h, 6, sJ0, sJ1, sJ2, sJ3, sJ4, sJ5, sJ6);
+    State damping_corr = d_mult * ko_raw;
+    if (charged)
+    {
+        damping_corr.em = em_mult * ko_raw.em;
+        if (!em_damp_E) damping_corr.em.E_z = 0.; // KO on the gauge sector (A_z, Phi_e) only
+    }
 
     // the stencil above reflects every variable as even across z = 0; redo the odd variables (the contracted
     // Christoffel symbol, the shift and, for charged matter, A_z and E^z) with the correct sign flip for reflected points
@@ -702,17 +710,17 @@ void Spacetime::apply_damping_at_point(int j,
     {
         std::array<double, 7> sgn;
         for (int k = 0; k < 7; ++k) sgn[k] = (j + (k - 3) * res_fac < 0) ? -1. : 1.;
-        auto odd_corr = [&](auto get)
+        auto odd_corr = [&](double mult, auto get)
         {
-            return d_mult * sevenPointDeriv<double>(h, 6, sgn[0] * get(sJ0), sgn[1] * get(sJ1), sgn[2] * get(sJ2),
-                                                    get(sJ3), sgn[4] * get(sJ4), sgn[5] * get(sJ5), sgn[6] * get(sJ6));
+            return mult * sevenPointDeriv<double>(h, 6, sgn[0] * get(sJ0), sgn[1] * get(sJ1), sgn[2] * get(sJ2),
+                                                  get(sJ3), sgn[4] * get(sJ4), sgn[5] * get(sJ5), sgn[6] * get(sJ6));
         };
-        damping_corr.bssn.c_chris_Z = odd_corr([](const State& st) { return st.bssn.c_chris_Z; });
-        damping_corr.bssn.beta      = odd_corr([](const State& st) { return st.bssn.beta; });
+        damping_corr.bssn.c_chris_Z = odd_corr(d_mult, [](const State& st) { return st.bssn.c_chris_Z; });
+        damping_corr.bssn.beta      = odd_corr(d_mult, [](const State& st) { return st.bssn.beta; });
         if (charged)
         {
-            damping_corr.em.A_z = odd_corr([](const State& st) { return st.em.A_z; });
-            damping_corr.em.E_z = odd_corr([](const State& st) { return st.em.E_z; });
+            damping_corr.em.A_z = odd_corr(em_mult, [](const State& st) { return st.em.A_z; });
+            damping_corr.em.E_z = em_damp_E ? odd_corr(em_mult, [](const State& st) { return st.em.E_z; }) : 0.;
         }
     }
 
@@ -2098,7 +2106,7 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         // add damping away from the outer edge. The centred 7-point KO stencil must not reach the outermost points, which are
         // set by the boundary conditions and not themselves dissipated: with the cut-off at 3 points (stencil touching the
         // last point) the truncated operator is not dissipative and drives a slow global Theta / K mode in CCZ4.
-        if (damping_factor != 0. && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
+        if ((damping_factor != 0. || (charged && em_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
             apply_damping_at_point(j, slice_ptr, rhs.states2, rhs.theta);
     }
 
@@ -2754,6 +2762,8 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "max_stored_slices = ", max_stored_slices, quiet);
         fill_parameter(current_line, "eta = ", eta, quiet);
         fill_parameter(current_line, "damping_factor = ", damping_factor, quiet);
+        fill_parameter(current_line, "em_damping_factor = ", em_damping_factor, quiet);
+        fill_parameter(current_line, "em_damp_E = ", em_damp_E, quiet);
         fill_parameter(current_line, "write_interval = ", write_interval, quiet);
         fill_parameter(current_line, "write_CN_interval = ", write_CN_interval, quiet);
         fill_parameter(current_line, "BS_resolution_factor = ", BS_resolution_factor, quiet);

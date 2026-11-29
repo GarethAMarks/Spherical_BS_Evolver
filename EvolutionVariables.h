@@ -454,6 +454,8 @@ class Spacetime
         double eta; //gamma driver condition parameter
         double gamma_fac; //factor on gamma in the gamma-driver condition; usually 0.75
         double damping_factor; //multiplier for kreiss-oliger damping
+        double em_damping_factor = -1.; //KO multiplier for the Maxwell variables only (< 0: use damping_factor)
+        bool em_damp_E = 1; //if 0, the Maxwell KO acts on A_z and Phi_e only (E^z is left undissipated so Gauss is not degraded)
         int write_interval;
         int write_CN_interval;
         double min_z; //minimum z-value below which z-> regularizations will be used
