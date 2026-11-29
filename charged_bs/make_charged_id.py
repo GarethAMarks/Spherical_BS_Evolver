@@ -91,10 +91,13 @@ def extrema(y):
 # ----------------------------------------------------------------------------------------------------------------------
 # high-accuracy re-integration of the metric + Maxwell field for a converged scalar profile
 # ----------------------------------------------------------------------------------------------------------------------
-def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05):
+def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None):
     """Given the solver's profile (r_sol, Y = [a, b, mt, L, wt, Qt]) return dict of node arrays for SBSE.
     A(r) is represented by an even quintic spline through the solver values; m, ln alpha, omega + q A_t, Q (and the
-    Noether charge) are integrated with DOP853 for that A(r)."""
+    Noether charge) are integrated with DOP853 for that A(r).
+    pert = (eps, r0, width): add eps * A(0) * exp(-(r - r0)^2 / width^2) to A(r) before re-integrating, giving a
+    time-symmetric perturbed star that satisfies the Hamiltonian, momentum and Gauss constraints exactly (eps > 0 adds
+    matter)."""
     v = s0 / np.sqrt(2.0)
     A_sol = v * Y[:, 0]
     w_c = s0 * Y[0, 4]                       # central omega + q A_t (unnormalised time, alpha(0) = 1)
@@ -107,6 +110,9 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05):
     A_tail = A_sol[-1] * (rN / r_tail) * np.exp(-kap * (r_tail - rN))
     rr = np.concatenate([-r_sol[::-1], r_sol, r_tail])
     AA = np.concatenate([A_sol[::-1], A_sol, A_tail])
+    if pert is not None:
+        eps, r0, wid = pert
+        AA = AA + eps * A_sol[0] * (np.exp(-(np.abs(rr) - r0)**2 / wid**2) + (np.exp(-(np.abs(rr) + r0)**2 / wid**2) if r0 != 0 else 0.))
     keep = np.concatenate([[True], np.diff(rr) > 1e-10])
     splA = make_interp_spline(rr[keep], AA[keep], k=5)
     dsplA = splA.derivative()
@@ -239,6 +245,8 @@ def main():
     w.add_argument('--n', type=int)
     w.add_argument('--no-refine', action='store_true')
     w.add_argument('--out', default='charged_BSdata.dat')
+    w.add_argument('--pert', type=float, nargs=3, metavar=('EPS', 'R0', 'WIDTH'),
+                   help='add EPS*A(0)*exp(-(r-R0)^2/WIDTH^2) to the scalar amplitude (EPS > 0 adds matter)')
     a = ap.parse_args()
 
     if a.cmd == 'trace':
@@ -277,8 +285,8 @@ def main():
                       'star\'s values)' % (par.get('sigma'), par.get('solitonic'), fam['s0']))
         r_sol, Y = (row['r'], row['Y']) if a.no_refine else refine_row(fam, row)
         r_nodes = np.linspace(0.0, R, n)
-        star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes)
-        write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2))
+        star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert)
+        write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2, **({} if a.pert is None else dict(pert_eps=a.pert[0], pert_r0=a.pert[1], pert_width=a.pert[2]))))
         mt = star['meta']
         print('wrote %s: sigma0=%g qhat=%g Wc2=%.5f  M=%.6g Q=%.6g Q/M=%.6f N=%.6g omega=%.6g R_wall=%.3f C=%.4f '
               'alpha_c=%.4g r_norm=%.2f' % (a.out, fam['s0'], fam['qh'], row['lam']**2, mt['M'], mt['Q'], mt['QoverM'],
