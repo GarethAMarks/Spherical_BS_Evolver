@@ -3581,6 +3581,7 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         ft_model.eos.bogoliubov_sigma_gap = boson_star.ft_bogoliubov_sigma_gap;
         ft_model.eos.sigma_phonon = boson_star.ft_sigma_phonon;
         ft_model.eos.sigma_gas = boson_star.ft_sigma_gas;
+        ft_model.eos.phonon_gap_kappa = boson_star.ft_phonon_gap_kappa;
         ft_model.eos.crossover_exponent = boson_star.ft_crossover_k;
         ft_evolve = boson_star.ft_evolve;
         ft_model.sigma_atm = boson_star.ft_sigma_atm;

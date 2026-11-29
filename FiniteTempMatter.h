@@ -53,6 +53,7 @@ struct FiniteTempEoS
     double bogoliubov_gap_width = 1.; // crossover_mode 2: softening of the phase-mode gap at mu_c = m, in units of T
     double bogoliubov_sigma_gap = 0.005; // crossover_mode 2: gap switched off where sigma >> bogoliubov_sigma_gap
     double sigma_phonon = 0.023, sigma_gas = 0.017, crossover_exponent = 20.;
+    double phonon_gap_kappa = 0.; // crossover_mode 1: P_ph -> exp(-kappa/(sigma^2 T)) P_ph
 
     struct Thermo
     {

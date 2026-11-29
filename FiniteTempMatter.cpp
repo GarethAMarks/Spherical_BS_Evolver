@@ -139,19 +139,27 @@ FiniteTempEoS::Thermo FiniteTempEoS::thermal(double T, double mu, double sigma_s
         const double kh = 0.5 * crossover_exponent;
         if (!(s2 > 0.))
         {
+            if (!(sigma_gas > 0.)) return th;
             const double Pg = std::exp(lnPg);
             th.P_th = Pg; th.s = Pg * Pg_T_over_Pg; th.n = Pg * Pg_mu_over_Pg;
             return th;
         }
-        const double x_ph = std::pow(s2 / (sigma_phonon * sigma_phonon), kh);
-        const double x_g = std::pow(s2 / (sigma_gas * sigma_gas), kh);
-        const double w = -std::expm1(-x_ph);
-        const double w_s2 = std::exp(-x_ph) * x_ph * kh / s2;
-        const double Pg = std::exp(lnPg - x_g);  // g P_gas
+        const double x_ph0 = std::pow(s2 / (sigma_phonon * sigma_phonon), kh);
+        const double x_g = (sigma_gas > 0.) ? std::pow(s2 / (sigma_gas * sigma_gas), kh) : 0.;
+        const double w0 = -std::expm1(-x_ph0);
+        const double w0_s2 = std::exp(-x_ph0) * x_ph0 * kh / s2;
+        // optional gapped-phonon factor E = exp(-kappa/(s2 T)): folded into w (w = w0 E); its T derivative goes into s below
+        const double Eg = (phonon_gap_kappa > 0.) ? std::exp(-phonon_gap_kappa / (s2 * T)) : 1.;
+        const double lnE_T = (phonon_gap_kappa > 0.) ? phonon_gap_kappa / (s2 * T * T) : 0.;
+        const double lnE_s2 = (phonon_gap_kappa > 0.) ? phonon_gap_kappa / (s2 * s2 * T) : 0.;
+        const double w = w0 * Eg;
+        const double w_s2 = w0_s2 * Eg + w * lnE_s2;
+        const bool gas_on = sigma_gas > 0.; // sigma_gas <= 0: no free-gas component (phonons only)
+        const double Pg = gas_on ? std::exp(lnPg - x_g) : 0.;  // g P_gas
         const double Pg_s2 = -Pg * x_g * kh / s2; // d(g P_gas)/d(s2)
         const bool ph = (w > 0.) && std::isfinite(Pph);
         th.P_th = (ph ? w * Pph : 0.) + Pg;
-        th.s = (ph ? w * Pph_T : 0.) + Pg * Pg_T_over_Pg;
+        th.s = (ph ? w * (Pph_T + lnE_T * Pph) : 0.) + Pg * Pg_T_over_Pg;
         th.n = (ph ? w * Pph_mu : 0.) + Pg * Pg_mu_over_Pg;
         th.dF = 2. * ((ph ? w * Pph_s2 + w_s2 * Pph : 0.) + Pg_s2);
         th.dUps = ph ? -2. * w * Pph_Xi : 0.;

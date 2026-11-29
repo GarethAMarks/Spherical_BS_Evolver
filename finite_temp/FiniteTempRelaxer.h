@@ -57,7 +57,9 @@ struct RelaxerParams
     // gas_statistics 0: Boltzmann gas (draft eq. 31); 1: Bose-Einstein gas, P_gas = (m/2pi)^{3/2} T^{5/2} Li_{5/2}(e^{(mu-m)/T}) (see bose_gas.h)
     int gas_statistics = 0;
     double sigma_phonon = 0.023;
-    double sigma_gas = 0.017;
+    double sigma_gas = 0.017; // crossover_mode 1: <= 0 switches the free gas off (phonons only)
+    // crossover_mode 1: gapped-phonon suppression, P_ph -> exp(-phonon_gap_kappa / (sigma^2 T)) P_ph (0 = off)
+    double phonon_gap_kappa = 0.0;
     double crossover_exponent = 20.0;
 
     double omega_target = 0.885;

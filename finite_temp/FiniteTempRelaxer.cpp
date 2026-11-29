@@ -102,6 +102,7 @@ void FiniteTempRelaxer::read_parameters(const std::string& filename, bool quiet)
         fill_parameter(current_line, "gas_statistics = ", p_.gas_statistics, quiet);
         fill_parameter(current_line, "sigma_phonon = ", p_.sigma_phonon, quiet);
         fill_parameter(current_line, "sigma_gas = ", p_.sigma_gas, quiet);
+        fill_parameter(current_line, "phonon_gap_kappa = ", p_.phonon_gap_kappa, quiet);
         fill_parameter(current_line, "crossover_exponent = ", p_.crossover_exponent, quiet);
 
         fill_parameter(current_line, "omega_target = ", p_.omega_target, quiet);
@@ -248,7 +249,9 @@ double FiniteTempRelaxer::thermal_pressure_term(double T, double mu_chem, double
         double lnF, kap;
         bose_gas::lnF_kappa((mu_chem - p_.mu) / std::max(1e-12, T), p_.gas_statistics, lnF, kap);
         const double lnPg = 1.5 * std::log(p_.mu / (2. * kPi)) + 2.5 * std::log(std::max(1e-300, T)) + lnF;
-        return ((w > 0.0) ? w * P_phonon : 0.0) + std::exp(lnPg - x_g);
+        // sigma_gas <= 0: no free-gas component (phonons only)
+        const double Egap = (p_.phonon_gap_kappa > 0.0) ? std::exp(-p_.phonon_gap_kappa / (std::max(1e-300, sig2) * std::max(1e-300, T))) : 1.0;
+        return ((w > 0.0) ? w * Egap * P_phonon : 0.0) + ((p_.sigma_gas > 0.0) ? std::exp(lnPg - x_g) : 0.0);
     }
 
     double lnF, kap;
@@ -510,14 +513,19 @@ FiniteTempRelaxer::ThermoConjugates FiniteTempRelaxer::conjugates_analytic(
         const double x_ph = std::pow(sig2 / std::max(1e-300, p_.sigma_phonon * p_.sigma_phonon), kh);
         const double x_g = std::pow(sig2 / std::max(1e-300, p_.sigma_gas * p_.sigma_gas), kh);
         const double wph = -std::expm1(-x_ph);
-        const double G = std::exp(-x_g);
+        const double G = (p_.sigma_gas > 0.0) ? std::exp(-x_g) : 0.0; // sigma_gas <= 0: no free gas
         const double inv_s2 = (sig2 > 1e-300) ? 1.0 / sig2 : 0.0;
         const double dw_ds2 = std::exp(-x_ph) * kh * x_ph * inv_s2;
-        const double dG_ds2 = -G * kh * x_g * inv_s2;
-        const double Aw = (wph > 0.0) ? wph : 0.0;
-        out.s = sup * (Aw * dA_dT + G * dB_dT);
+        const double dG_ds2 = (G > 0.0) ? -G * kh * x_g * inv_s2 : 0.0;
+        // optional gapped-phonon factor E = exp(-kappa / (sig2 T))
+        const double kap_g = p_.phonon_gap_kappa;
+        const double E = (kap_g > 0.0) ? std::exp(-kap_g / (std::max(1e-300, sig2) * std::max(1e-300, T))) : 1.0;
+        const double dlnE_dT = (kap_g > 0.0) ? kap_g / (std::max(1e-300, sig2) * T * T) : 0.0;
+        const double dlnE_ds2 = (kap_g > 0.0) ? kap_g / (std::max(1e-300, sig2 * sig2) * T) : 0.0;
+        const double Aw = ((wph > 0.0) ? wph : 0.0) * E;
+        out.s = sup * (Aw * (dA_dT + dlnE_dT * A) + G * dB_dT);
         out.n = sup * (Aw * dA_dmu + G * dB_dmu);
-        out.F = 2.0 * (dPsc_ds2 + sup * (Aw * dA_ds2 + ((wph > 0.0) ? dw_ds2 * A : 0.0) + dG_ds2 * B));
+        out.F = 2.0 * (dPsc_ds2 + sup * (Aw * (dA_ds2 + dlnE_ds2 * A) + ((wph > 0.0) ? dw_ds2 * E * A : 0.0) + dG_ds2 * B));
         out.Upsilon = -2.0 * (dPsc_dXi + sup * Aw * dA_dXi);
         (void)X;
         return out;
