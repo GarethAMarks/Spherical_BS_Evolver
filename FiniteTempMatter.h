@@ -26,6 +26,7 @@ struct FTM {
     double N_N;     // normal charge density W n (even)
     double Sigma;   // entropy density W s (even)
     double P_z;     // normal momentum density w W^2 v_z (odd)
+    double E = 0.;  // normal-fluid Eulerian energy density w W^2 - P_th (even; evolved only with hrsc_dual)
 };
 
 FTM operator+(const FTM& a, const FTM& b);
@@ -104,6 +105,18 @@ public:
     // exchange with the condensate is -n.f, f^nu = (dF d^nu sigma^2 - dUps d^nu Xi)/2; its d_t Pi_psi uses
     // d_t N_S = -Upsilon d_t Pi - Pi d_t sigma^2 (the d_t dUps term, O(dUps^2), is dropped).
     bool hrsc_energy = false;
+    // hrsc_mode 2, dual energy: both Sigma (entropy) and E (energy) are evolved. Primitives come from the entropy, except
+    // in flagged shock cells (compression and neighbour pressure ratio > 1 + shock_eps), where they come from the energy;
+    // afterwards the unused variable is reset from the primitives. With hrsc_cma the entropy flux is the number flux times
+    // the upwind reconstructed s/n (consistent multi-fluid advection), so s/n is only advected and stays within its
+    // neighbours' range outside shocks.
+    bool hrsc_dual = false, hrsc_cma = false;
+    double shock_eps = 0.2;   // pressure-ratio threshold of the shock flag
+    double shock_mach = 0.5;  // and the velocity jump across the cell must exceed shock_mach * c_n
+    std::vector<double> f_cn; // normal-fluid sound speed (hrsc_mode 2)
+    int energy_used = 0;     // cells recovered from the energy in the last prepare()
+    std::vector<double> f_E;
+    std::vector<char> shock_flag;
     std::vector<double> f_aPv, flux_E, f_aPi; // alpha P_th v, alpha w W^2 v, alpha Pi
     double hrsc_csafety = 1.; // multiplies the characteristic-speed bound in the LLF flux
     std::vector<double> f_aP, f_lam, f_s2, f_Xi; // alpha P_th, max |coordinate characteristic speed|, sigma^2, Xi
@@ -174,7 +187,7 @@ public:
 private:
     Spacetime* st;
     std::vector<Point> guess; // previous primitives, used as the Newton starting guess
-    bool recover(const FTM& U, double floor, const BSSNState& b, double sigma, double dz_sigma, double dz_psi, double K_sigma, Point& p, double& res) const;
+    bool recover(const FTM& U, double floor, const BSSNState& b, double sigma, double dz_sigma, double dz_psi, double K_sigma, Point& p, double& res, bool use_E) const;
 };
 
 #endif

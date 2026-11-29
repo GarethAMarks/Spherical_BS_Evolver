@@ -143,6 +143,10 @@ void BosonStar::read_parameters(bool quiet)
         fill_parameter(current_line, "ft_excise_frac = ", ft_excise_frac, quiet);
         fill_parameter(current_line, "ft_atm_reset = ", ft_atm_reset, quiet);
         fill_parameter(current_line, "ft_T_cap = ", ft_T_cap, quiet);
+        fill_parameter(current_line, "ft_hrsc_dual = ", ft_hrsc_dual, quiet);
+        fill_parameter(current_line, "ft_hrsc_cma = ", ft_hrsc_cma, quiet);
+        fill_parameter(current_line, "ft_shock_eps = ", ft_shock_eps, quiet);
+        fill_parameter(current_line, "ft_shock_mach = ", ft_shock_mach, quiet);
         fill_parameter(current_line, "ft_fluid_atm_taper = ", ft_fluid_atm_taper, quiet);
         fill_parameter(current_line, "ft_max_residual = ", ft_max_residual, quiet);
     }

@@ -708,7 +708,7 @@ void Spacetime::apply_damping_at_point(int j,
         damping_corr.bssn.chi *= chi_ko_w[j];
 
     // conservative normal-fluid scheme: the finite-volume fluxes carry the dissipation; KO would break positivity of N_N, Sigma
-    if (ft_evolve && ft_model.hrsc_mode == 2) { damping_corr.ftm.N_N = 0.; damping_corr.ftm.Sigma = 0.; damping_corr.ftm.P_z = 0.; }
+    if (ft_evolve && ft_model.hrsc_mode == 2) { damping_corr.ftm.N_N = 0.; damping_corr.ftm.Sigma = 0.; damping_corr.ftm.P_z = 0.; damping_corr.ftm.E = 0.; }
     rhs_states2[j] = rhs_states2[j] + damping_corr;
 
     if (use_CCZ4 && rhs_theta.size() == static_cast<size_t>(n_gridpoints))
@@ -3600,6 +3600,10 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         ft_model.excise_frac = boson_star.ft_excise_frac;
         ft_model.atm_reset = (boson_star.ft_atm_reset != 0);
         ft_model.T_cap = boson_star.ft_T_cap;
+        ft_model.hrsc_dual = (boson_star.ft_hrsc == 2 && boson_star.ft_hrsc_dual != 0);
+        ft_model.hrsc_cma = (boson_star.ft_hrsc == 2 && (boson_star.ft_hrsc_cma != 0));
+        ft_model.shock_eps = boson_star.ft_shock_eps;
+        ft_model.shock_mach = boson_star.ft_shock_mach;
         ft_model.hrsc_csafety = boson_star.ft_hrsc_csafety;
         ft_model.hrsc_energy = (boson_star.ft_hrsc == 2 && boson_star.ft_hrsc_energy != 0);
         ft_model.av_quad = boson_star.ft_av_quad; ft_model.av_lin = boson_star.ft_av_lin; ft_model.av_cs = boson_star.ft_av_cs;
@@ -4327,11 +4331,11 @@ void Spacetime::write_ft_diagnostics(BSSNSlice* slice_ptr, double t, bool first)
     const FiniteTempMatter::Point& c = ft_model.pts[0];
     std::ofstream out("ft_diagnostics.dat", first ? std::ios::trunc : std::ios::app);
     if (first)
-        out << "#time  sigma_c  T_c  mu_c  Pi_psi_c  N_S  N_N  N_total  S_total  max|v|  T_max  K_sigma_c  c2p_failures  max_c2p_residual  max|J|  theta_capped  alpha_c" << endl;
+        out << "#time  sigma_c  T_c  mu_c  Pi_psi_c  N_S  N_N  N_total  S_total  max|v|  T_max  K_sigma_c  c2p_failures  max_c2p_residual  max|J|  theta_capped  alpha_c  energy_used  c2p_resets" << endl;
     out << std::setprecision(12) << t << "   " << c.sigma << "   " << c.T << "   " << c.mu << "   " << c.Pi << "   "
         << N_S_tot << "   " << N_N_tot << "   " << N_S_tot + N_N_tot << "   " << S_tot << "   " << vmax << "   " << Tmax << "   "
         << slice_ptr->states2[0].ftm.K_sigma << "   " << ft_model.c2p_failures << "   " << ft_model.max_c2p_res << "   " << Jmax << "   " << ft_model.theta_capped << "   "
-        << slice_ptr->states2[0].bssn.alpha << endl;
+        << slice_ptr->states2[0].bssn.alpha << "   " << ft_model.energy_used << "   " << ft_model.hrsc_c2p_reset << endl;
 }
 
 //radial profiles of the finite-T variables and primitives
