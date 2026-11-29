@@ -1343,7 +1343,7 @@ void BosonStar::read_charged_data(std::string filename)
     }
 
     double sigma_file = sigma, mu_file = mu, N_file = 0., r99_file = -1.;
-    vector<double> r, A, X, L, E, P, W;
+    vector<double> r, A, X, L, E, P, W, Psi;
     string line;
     while (getline(file, line))
     {
@@ -1373,6 +1373,8 @@ void BosonStar::read_charged_data(std::string filename)
         {
             r.push_back(v[0]); A.push_back(v[1]); X.push_back(v[2]); L.push_back(v[3]);
             E.push_back(v[4]); P.push_back(v[5]); W.push_back(v[6]);
+            double psi_v; // optional 8th column: massless real scalar (make_charged_id.py --rsf)
+            if (iss >> psi_v) Psi.push_back(psi_v);
         }
     }
     if (r.size() < 8)
@@ -1424,6 +1426,25 @@ void BosonStar::read_charged_data(std::string filename)
             E_array[k] = sE(rk); Phi_e_array[k] = sP(rk); Omega_array[k] = sW(rk);
         }
     }
+    // massless real scalar written by make_charged_id.py --rsf (already included in the metric constraint solve)
+    if (add_real_field)
+    {
+        if (Psi.size() != r.size())
+        {
+            cerr << "ERROR: add_real_field = 1 but " << filename << " has no psi column; regenerate it with "
+                 << "make_charged_id.py write --rsf AMP CENTER SIGMA" << endl;
+            exit(1);
+        }
+        rsf_array.assign(n_gridpoints, 0.);
+        tk::spline sPsi;
+        if (!on_nodes) sPsi.set_points(r, Psi);
+        for (int k = 0; k < n_gridpoints; k++)
+            rsf_array[k] = on_nodes ? Psi[k] : sPsi(k * dr);
+    }
+    else if (!Psi.empty())
+        cout << "WARNING: " << filename << " has a real scalar (psi) column but add_real_field = 0; it is ignored "
+             << "and the metric in the file includes its energy" << endl;
+
     // eta: A' = X eta (only used by diagnostics of the BS solver)
     for (int k = 1; k < n_gridpoints - 1; k++)
         state[k].eta = (state[k + 1].A - state[k - 1].A) / (2. * dr * state[k].X);

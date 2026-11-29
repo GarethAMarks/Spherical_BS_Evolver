@@ -91,13 +91,15 @@ def extrema(y):
 # ----------------------------------------------------------------------------------------------------------------------
 # high-accuracy re-integration of the metric + Maxwell field for a converged scalar profile
 # ----------------------------------------------------------------------------------------------------------------------
-def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None):
+def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, rsf=None):
     """Given the solver's profile (r_sol, Y = [a, b, mt, L, wt, Qt]) return dict of node arrays for SBSE.
     A(r) is represented by an even quintic spline through the solver values; m, ln alpha, omega + q A_t, Q (and the
     Noether charge) are integrated with DOP853 for that A(r).
     pert = (eps, r0, width): add eps * A(0) * exp(-(r - r0)^2 / width^2) to A(r) before re-integrating, giving a
     time-symmetric perturbed star that satisfies the Hamiltonian, momentum and Gauss constraints exactly (eps > 0 adds
-    matter)."""
+    matter).
+    rsf = (amp, r0, width): add a time-symmetric massless real scalar psi = amp exp(-(r - r0)^2 / (2 width^2)) (the SBSE
+    real_amp/real_center/real_sigma convention) to the constraint solve; it is written as an 8th column."""
     v = s0 / np.sqrt(2.0)
     A_sol = v * Y[:, 0]
     w_c = s0 * Y[0, 4]                       # central omega + q A_t (unnormalised time, alpha(0) = 1)
@@ -117,6 +119,11 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None):
     splA = make_interp_spline(rr[keep], AA[keep], k=5)
     dsplA = splA.derivative()
 
+    if rsf is not None:
+        ramp, rc, rw = rsf
+        psi_f = lambda r: ramp * np.exp(-0.5 * (r - rc)**2 / rw**2)
+        psi_p = lambda r: -(r - rc) / rw**2 * psi_f(r)
+
     def rhs(r, y):
         m, L, w, Q, N = y
         A = splA(r); Ap = dsplA(r)
@@ -125,6 +132,8 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None):
         Om = w * np.exp(-L)
         V = A**2 * (1 - 2 * A**2 / s0**2)**2
         kin = Om**2 * A**2 + Ap**2 / X2
+        if rsf is not None:
+            kin = kin + psi_p(r)**2 / X2
         rho = 0.5 * (kin + V)
         p = 0.5 * (kin - V)
         return [4 * PI * r**2 * rho + Q**2 / (2 * r**2),
@@ -174,7 +183,8 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None):
     R_wall = r[iw[-1]] if len(iw) else np.nan
     r_99 = float(np.interp(0.99 * Ntot, Nr, r))
     r_norm = float(np.interp((1 - 1e-6) * Ntot, Nr, r))
-    return dict(r=r, A=A, X=X, lnalpha=lnalpha, Ez=Ez, Phi_e=Phi_e, Omega=Omega,
+    psi = psi_f(r) if rsf is not None else None
+    return dict(r=r, A=A, X=X, lnalpha=lnalpha, Ez=Ez, Phi_e=Phi_e, Omega=Omega, psi=psi,
                 meta=dict(sigma=s0, mu=1.0, q=q, qhat=q / s0, omega=omega, M=M, Q=Q[-1], N=Ntot, QoverM=Q[-1] / M,
                           R_wall=R_wall, r_99=r_99, r_norm=r_norm, C=M / R_wall, alpha_c=alpha[0], Wc=Y[0, 4],
                           Mhat=s0**2 * M, Nhat=s0**3 * Ntot))
@@ -188,8 +198,13 @@ def write_star(star, fname, extra=None):
         fh.write('# charged solitonic boson star for SBSE (charged = 1); written by charged_bs/make_charged_id.py\n')
         for k, val in meta.items():
             fh.write('# %s = %.16g\n' % (k, val))
-        fh.write('# columns: r A X ln(alpha) E^z Phi_e Omega\n')
-        dat = np.column_stack([star['r'], star['A'], star['X'], star['lnalpha'], star['Ez'], star['Phi_e'], star['Omega']])
+        cols = [star['r'], star['A'], star['X'], star['lnalpha'], star['Ez'], star['Phi_e'], star['Omega']]
+        if star.get('psi') is not None:
+            cols.append(star['psi'])
+            fh.write('# columns: r A X ln(alpha) E^z Phi_e Omega psi\n')
+        else:
+            fh.write('# columns: r A X ln(alpha) E^z Phi_e Omega\n')
+        dat = np.column_stack(cols)
         np.savetxt(fh, dat, fmt='%.17g')
 
 
@@ -245,6 +260,8 @@ def main():
     w.add_argument('--n', type=int)
     w.add_argument('--no-refine', action='store_true')
     w.add_argument('--out', default='charged_BSdata.dat')
+    w.add_argument('--rsf', type=float, nargs=3, metavar=('AMP', 'CENTER', 'SIGMA'),
+                   help='add a time-symmetric massless real scalar Gaussian (evolve with add_real_field = 1)')
     w.add_argument('--pert', type=float, nargs=3, metavar=('EPS', 'R0', 'WIDTH'),
                    help='add EPS*A(0)*exp(-(r-R0)^2/WIDTH^2) to the scalar amplitude (EPS > 0 adds matter)')
     a = ap.parse_args()
@@ -285,8 +302,8 @@ def main():
                       'star\'s values)' % (par.get('sigma'), par.get('solitonic'), fam['s0']))
         r_sol, Y = (row['r'], row['Y']) if a.no_refine else refine_row(fam, row)
         r_nodes = np.linspace(0.0, R, n)
-        star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert)
-        write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2, **({} if a.pert is None else dict(pert_eps=a.pert[0], pert_r0=a.pert[1], pert_width=a.pert[2]))))
+        star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf)
+        write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2, **({} if a.pert is None else dict(pert_eps=a.pert[0], pert_r0=a.pert[1], pert_width=a.pert[2])), **({} if a.rsf is None else dict(real_amp=a.rsf[0], real_center=a.rsf[1], real_sigma=a.rsf[2]))))
         mt = star['meta']
         print('wrote %s: sigma0=%g qhat=%g Wc2=%.5f  M=%.6g Q=%.6g Q/M=%.6f N=%.6g omega=%.6g R_wall=%.3f C=%.4f '
               'alpha_c=%.4g r_norm=%.2f' % (a.out, fam['s0'], fam['qh'], row['lam']**2, mt['M'], mt['Q'], mt['QoverM'],
