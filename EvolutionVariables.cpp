@@ -3600,6 +3600,7 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         ft_model.excise_frac = boson_star.ft_excise_frac;
         ft_model.atm_reset = (boson_star.ft_atm_reset != 0);
         ft_model.T_cap = boson_star.ft_T_cap;
+        ft_model.landau_cut = boson_star.ft_landau_cut;
         ft_model.hrsc_dual = (boson_star.ft_hrsc == 2 && boson_star.ft_hrsc_dual != 0);
         ft_model.hrsc_cma = (boson_star.ft_hrsc == 2 && (boson_star.ft_hrsc_cma != 0));
         ft_model.shock_eps = boson_star.ft_shock_eps;
@@ -4331,11 +4332,11 @@ void Spacetime::write_ft_diagnostics(BSSNSlice* slice_ptr, double t, bool first)
     const FiniteTempMatter::Point& c = ft_model.pts[0];
     std::ofstream out("ft_diagnostics.dat", first ? std::ios::trunc : std::ios::app);
     if (first)
-        out << "#time  sigma_c  T_c  mu_c  Pi_psi_c  N_S  N_N  N_total  S_total  max|v|  T_max  K_sigma_c  c2p_failures  max_c2p_residual  max|J|  theta_capped  alpha_c  energy_used  c2p_resets" << endl;
+        out << "#time  sigma_c  T_c  mu_c  Pi_psi_c  N_S  N_N  N_total  S_total  max|v|  T_max  K_sigma_c  c2p_failures  max_c2p_residual  max|J|  theta_capped  alpha_c  energy_used  c2p_resets  landau_removed" << endl;
     out << std::setprecision(12) << t << "   " << c.sigma << "   " << c.T << "   " << c.mu << "   " << c.Pi << "   "
         << N_S_tot << "   " << N_N_tot << "   " << N_S_tot + N_N_tot << "   " << S_tot << "   " << vmax << "   " << Tmax << "   "
         << slice_ptr->states2[0].ftm.K_sigma << "   " << ft_model.c2p_failures << "   " << ft_model.max_c2p_res << "   " << Jmax << "   " << ft_model.theta_capped << "   "
-        << slice_ptr->states2[0].bssn.alpha << "   " << ft_model.energy_used << "   " << ft_model.hrsc_c2p_reset << endl;
+        << slice_ptr->states2[0].bssn.alpha << "   " << ft_model.energy_used << "   " << ft_model.hrsc_c2p_reset << "   " << ft_model.landau_removed << endl;
 }
 
 //radial profiles of the finite-T variables and primitives

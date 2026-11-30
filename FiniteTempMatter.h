@@ -98,7 +98,9 @@ public:
     // fluid excision: inside z < excise_r (set from the apparent horizon) the normal fluid is removed (T = 0, N_N = Sigma = P_z = 0)
     double excise_r = -1.;
     bool atm_reset = false;
-    double T_cap = 0.; // hrsc_mode 2, >0: a recovered state with T > T_cap in a low-density cell (N_N < 1e-2 max N_N) is unphysical -> atmosphere // hrsc_mode 2: sub-floor cells reset to vacuum (N_N = Sigma = 0) instead of accumulating flux
+    double T_cap = 0.;
+    double landau_cut = 0.; // hrsc_mode 2, >0: cells with B < landau_cut c^2 (slip near the Landau velocity) lose their normal fluid
+    int landau_removed = 0; // hrsc_mode 2, >0: a recovered state with T > T_cap in a low-density cell (N_N < 1e-2 max N_N) is unphysical -> atmosphere // hrsc_mode 2: sub-floor cells reset to vacuum (N_N = Sigma = 0) instead of accumulating flux
     double excise_frac = 0.; // excise_r = excise_frac * AH radius once a horizon exists (0 = off)
     // hrsc_mode 2 only: the Sigma slot carries the normal-fluid Eulerian energy density E = w W^2 - P_th instead of the
     // entropy density, so that shocks obey the energy (Rankine-Hugoniot) jump conditions and produce entropy. The energy

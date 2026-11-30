@@ -150,6 +150,7 @@ class BosonStar
         double ft_excise_frac = 0.;
         int ft_atm_reset = 0;
         double ft_T_cap = 0.;
+        double ft_landau_cut = 0.;       // ft_hrsc = 2: remove the normal fluid where B < ft_landau_cut c^2
         int ft_hrsc_dual = 0;            // ft_hrsc = 2: dual energy (entropy in smooth flow, energy in shock cells)
         int ft_hrsc_cma = 0;             // ft_hrsc = 2: entropy flux = number flux x upwind s/n
         double ft_shock_eps = 0.2;

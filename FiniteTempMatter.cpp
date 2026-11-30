@@ -376,6 +376,7 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
     f_aPv.assign(N, 0.); flux_E.assign(N, 0.); f_aPi.assign(N, 0.);
     f_aP.assign(N, 0.); f_lam.assign(N, 0.); f_s2.assign(N, 0.); f_Xi.assign(N, 0.);
     hrsc_c2p_reset = 0;
+    landau_removed = 0;
     const bool hr2 = (hrsc_mode == 2);
     const bool dual = hr2 && hrsc_dual;
     f_E.assign(N, 0.);
@@ -513,6 +514,17 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
                 std::cerr << "[c2p fail] j=" << j << " sigma=" << sig << " N_N=" << s.ftm.N_N << " Sigma=" << s.ftm.Sigma
                           << " N_S=" << s.ftm.N_S << " P_z=" << s.ftm.P_z << " -> T=" << p.T << " mu=" << p.mu << " Pi=" << p.Pi
                           << " v=" << p.v << " res=" << res << '\n';
+        }
+        if (hr2 && landau_cut > 0. && !fluid_atm[j] && p.T > 0.)
+        {
+            double c2b, Bb;
+            eos.phonon_B(p.mu, s2, -p.Pi * p.Pi + g_ZZ * dz_psi * dz_psi, c2b, Bb);
+            if (!(Bb > landau_cut * c2b))
+            {
+                landau_removed++;
+                p.T = 0.; p.v = 0.; p.Pi = (s2 > 1e-300) ? -s.ftm.N_S / s2 : 0.; p.mu = -p.Pi; res = 0.;
+                fluid_atm[j] = 1; atm_w[j] = 0.; s.ftm.P_z = 0.; s.ftm.N_N = 0.; s.ftm.Sigma = 0.; s.ftm.E = 0.;
+            }
         }
         if (hr2 && T_cap > 0. && !fluid_atm[j] && p.T > T_cap && s.ftm.N_N < 1e-2 * max_NN)
         {
@@ -862,6 +874,23 @@ FTM FiniteTempMatter::rhs(BSSNSlice* slice, int j, double z, double d_z_alpha, d
         }
     }
     r.E = dual ? rE : 0.;
+    {
+        // debugging: report right-hand sides far above their natural scale (env FT_RHS_TRACE)
+        static const bool tr = std::getenv("FT_RHS_TRACE") != nullptr;
+        static int ntr = 0;
+        if (tr && ntr < 40)
+        {
+            const double big = 1e2;
+            if (!(std::abs(r.K_sigma) < big) || !(std::abs(r.N_S) < big) || !(std::abs(r.N_N) < big) || !(std::abs(r.Sigma) < big) || !(std::abs(r.P_z) < big))
+            {
+                ntr++;
+                std::cerr << "[rhs] j=" << j << " z=" << z << " r: Ks=" << r.K_sigma << " NS=" << r.N_S << " NN=" << r.N_N << " Sg=" << r.Sigma << " Pz=" << r.P_z
+                          << " | p: sig=" << p.sigma << " T=" << p.T << " mu=" << p.mu << " v=" << p.v << " Pi=" << p.Pi << " Xi=" << p.Xi << " Ups=" << p.Ups
+                          << " dF=" << p.dF << " dUps=" << p.dUps << " Pth=" << p.P_th << " W=" << p.W << " dzpsi=" << p.dz_psi << " | alpha=" << alpha << " K=" << K
+                          << " chi=" << chi << " fatm=" << (int)fluid_atm[j] << " fv2=" << fv2 << " dF2=" << dF2[0] << "," << dF2[1] << "," << dF2[2] << '\n';
+            }
+        }
+    }
     if (fluid_atm[j] && fv2) r.P_z = 0.; // evolved atmosphere: N_N, Sigma keep their flux updates, v = 0
     else if (fluid_atm[j]) { r.N_N = 0.; r.Sigma = 0.; r.P_z = 0.; r.E = 0.; }
     else if (atm_w[j] < 1.) { r.N_N *= atm_w[j]; r.Sigma *= atm_w[j]; r.P_z *= atm_w[j]; }
