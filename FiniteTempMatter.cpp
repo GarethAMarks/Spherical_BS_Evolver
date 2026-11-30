@@ -73,10 +73,59 @@ double FiniteTempEoS::soft_gap(double delta, double& d_ddelta) const
     return max(0., delta);
 }
 
+double FiniteTempEoS::hf_gap(double s2, double& dDelta_ds2) const
+{
+    const double meff = std::sqrt(max(1e-12, dV(s2) + s2 * ddV(s2))); // Hartree-Fock mass of a thermal particle
+    const double q = std::sqrt(s2 + hf_gap_sigma * hf_gap_sigma);
+    dDelta_ds2 = hf_factor * (2. * ddV(s2) + s2 * dddV(s2)) / (2. * meff) + ((q > 0.) ? hf_gap_slope / (2. * q) : 0.);
+    return hf_factor * (meff - m) + hf_gap_slope * (q - hf_gap_sigma);
+}
+
+bool FiniteTempEoS::gas_state(double n, double s, double s2, double& T, double& mu) const
+{
+    if (!(n > 0.) || !(s > 0.)) return false;
+    const double R = s / n; // entropy per particle = 2.5 / kappa(x) - x, decreasing in x
+    auto g = [](double x) { double lnF, kap; bose_gas::lnF_kappa(x, 1, lnF, kap); return 2.5 / kap - x; };
+    double lo = -700., hi = -1e-12;
+    if (R <= g(hi)) return false; // beyond Bose-Einstein condensation of the gas
+    double x = min(hi, 2.5 - R);
+    for (int it = 0; it < 100; it++)
+    {
+        const double f = g(x) - R;
+        if (std::abs(f) < 1e-12 * max(1., R)) break;
+        if (f > 0.) lo = x; else hi = x;
+        const double h = 1e-6 * max(1., std::abs(x));
+        const double df = (g(x + h) - g(x - h)) / (2. * h);
+        double xn = (df < 0.) ? x - f / df : 0.5 * (lo + hi);
+        if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
+        if (std::abs(xn - x) < 1e-12 * max(1., std::abs(x))) { x = xn; break; }
+        x = xn;
+    }
+    double lnF, kap, dD;
+    bose_gas::lnF_kappa(x, 1, lnF, kap);
+    // n = (m / 2 pi)^{3/2} T^{3/2} kappa F
+    T = std::exp((std::log(n) - 1.5 * std::log(m / (2. * M_PI)) - std::log(kap) - lnF) / 1.5);
+    mu = m + hf_gap(max(0., s2), dD) + x * T;
+    return std::isfinite(T) && std::isfinite(mu) && T > 0.;
+}
+
 FiniteTempEoS::Thermo FiniteTempEoS::thermal(double T, double mu, double sigma_sq, double Xi, double X) const
 {
     Thermo th;
     if (!(T >= 1e-12)) return th;
+
+    if (crossover_mode == 4)
+    {
+        double dD, lnF, kap;
+        const double Delta = hf_gap(max(0., sigma_sq), dD);
+        const double xg = (mu - m - Delta) / T;
+        bose_gas::lnF_kappa(min(700., xg), 1, lnF, kap);
+        const double Pb = std::exp(min(700., 1.5 * std::log(m / (2. * M_PI)) + 2.5 * std::log(T) + lnF));
+        th.P_th = Pb; th.s = Pb * (2.5 - xg * kap) / T; th.n = Pb * kap / T;
+        th.dF = -2. * th.n * dD;
+        if (!std::isfinite(th.P_th) || !std::isfinite(th.s) || !std::isfinite(th.n) || !std::isfinite(th.dF)) return Thermo{};
+        return th;
+    }
 
     if (crossover_mode == 3)
     {
@@ -339,6 +388,13 @@ bool FiniteTempMatter::recover(const FTM& U, double floor, const BSSNState& b, d
         if (s2 > 1e-300) p.Pi = -U.N_S / s2;
         p.mu = -p.Pi;
         res = 0.;
+        // EoS H: below the floor the gas is frozen (not evolved) but still there: keep its thermodynamics at rest, so
+        // that it stays in the stress-energy and in the pressure gradient seen by the evolved fluid next to it
+        if (eos.crossover_mode == 4 && U.N_N > n_floor && U.Sigma > 0.)
+        {
+            double Tg, mug;
+            if (eos.gas_state(U.N_N, U.Sigma, s2, Tg, mug)) { p.T = Tg; p.mu = mug; }
+        }
         return true;
     }
 
@@ -473,14 +529,25 @@ void FiniteTempMatter::prepare(BSSNSlice* slice)
             p.mu = -p.Pi; p.W = 1.; p.Ups = s2;
             p.Ksig = s.ftm.K_sigma; p.X = -4. * p.Ksig * p.Ksig + g_ZZ * dz_sigma * dz_sigma;
             p.Xi = -p.Pi * p.Pi + g_ZZ * dz_psi * dz_psi;
+            // EoS H: the gas does not need the condensate phase, so the frozen gas of the atmosphere keeps its
+            // thermodynamics (and its stress-energy) instead of being dropped
+            bool gas_ok = false;
+            if (eos.crossover_mode == 4 && s.ftm.N_N > n_floor && eos.gas_state(s.ftm.N_N, s.ftm.Sigma, s2, p.T, p.mu))
+            {
+                const FiniteTempEoS::Thermo th = eos.thermal(p.T, p.mu, s2, p.Xi);
+                p.P_th = th.P_th; p.s = th.s; p.n = th.n; p.dF = th.dF;
+                p.w = p.T * p.s + p.mu * p.n;
+                gas_ok = true;
+            }
+            else { p.T = 0.; p.mu = -p.Pi; }
             pts[j] = p;
             fluid_atm[j] = 1;
             s.ftm.P_z = 0.;
             // only enter s T' + n mu' next to the fluid edge: continue them with the Tolman/Klein laws (T, mu ~ 1 / alpha)
             // so that the edge points stay in hydrostatic balance
             const double ar = (j > 0) ? slice->states2[j - 1].bssn.alpha / alpha : 1.;
-            f_T[j] = (j > 0) ? f_T[j - 1] * ar : 0.;
-            f_mu[j] = (j > 0) ? f_mu[j - 1] * ar : p.mu;
+            f_T[j] = gas_ok ? p.T : ((j > 0) ? f_T[j - 1] * ar : 0.);
+            f_mu[j] = gas_ok ? p.mu : ((j > 0) ? f_mu[j - 1] * ar : p.mu);
             coef_S[j] = alpha * g_ZZ;
             flux_S[j] = coef_S[j] * cross;
             flux_N[j] = flux_Sig[j] = flux_P[j] = 0.;

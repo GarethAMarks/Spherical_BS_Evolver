@@ -57,6 +57,13 @@ struct FiniteTempEoS
     // P_qp = (mu_c T / 2 pi)^{3/2} T f(delta, gam, eta), delta = X / (2 m sigma^2 T) (gradient gap, softened for X <= 0 by
     // gap_soft), gam = sigma^2 V'' / (2 mu_c T), eta = (mu - mu_c) / T; f from bogoliubov_table.h.
     double sigma_decouple = 0.003, decouple_exponent = 8., gap_soft = 0.;
+    // crossover_mode 4 (EoS H): Hartree-Fock Bose-Einstein gas, P_th = P_BE(T, mu - Delta(sigma^2)),
+    // Delta = hf_factor (sqrt(V' + sigma^2 V'') - m) + hf_gap_slope (sqrt(sigma^2 + hf_gap_sigma^2) - hf_gap_sigma);
+    // no X or Xi dependence: delta Y = delta Upsilon = 0, delta F = -2 n dDelta/dsigma^2.
+    double hf_factor = 1., hf_gap_slope = 3., hf_gap_sigma = 0.003;
+    double hf_gap(double s2, double& dDelta_ds2) const;
+    // crossover_mode 4: gas at rest from its densities (n, s): x = (mu - m - Delta)/T from s/n, then T from n
+    bool gas_state(double n, double s, double s2, double& T, double& mu) const;
 
     struct Thermo
     {

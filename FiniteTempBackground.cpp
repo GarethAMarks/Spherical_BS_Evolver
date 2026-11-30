@@ -149,6 +149,7 @@ void BosonStar::read_finite_temp()
     ft_bogoliubov_sigma_gap = rp.bogoliubov_sigma_gap;
     ft_crossover_mode = rp.crossover_mode; ft_sigma_phonon = rp.sigma_phonon; ft_sigma_gas = rp.sigma_gas; ft_crossover_k = rp.crossover_exponent;
     ft_sigma_decouple = rp.sigma_decouple; ft_decouple_exponent = rp.decouple_exponent; ft_gap_soft = rp.gap_soft;
+    ft_hf_factor = rp.hf_factor; ft_hf_gap_slope = rp.hf_gap_slope; ft_hf_gap_sigma = rp.hf_gap_sigma;
     if (rp.crossover_mode == 3 && !rp.use_thermal_Y)
         cout << "WARNING: relaxer use_thermal_Y = 0, but the evolution always includes delta Y (background not in equilibrium)" << endl;
     ft_suppression = rp.use_suppression_factor;

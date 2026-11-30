@@ -3585,6 +3585,9 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         ft_model.eos.sigma_decouple = boson_star.ft_sigma_decouple;
         ft_model.eos.decouple_exponent = boson_star.ft_decouple_exponent;
         ft_model.eos.gap_soft = boson_star.ft_gap_soft;
+        ft_model.eos.hf_factor = boson_star.ft_hf_factor;
+        ft_model.eos.hf_gap_slope = boson_star.ft_hf_gap_slope;
+        ft_model.eos.hf_gap_sigma = boson_star.ft_hf_gap_sigma;
         ft_evolve = boson_star.ft_evolve;
         ft_model.sigma_atm = boson_star.ft_sigma_atm;
         ft_model.fluid_atm_frac = boson_star.ft_fluid_atm_frac;

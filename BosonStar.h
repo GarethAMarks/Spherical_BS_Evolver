@@ -156,6 +156,7 @@ class BosonStar
         double ft_bogoliubov_gap_width = 1.; // relaxer bogoliubov_gap_width (crossover_mode 2)
         double ft_bogoliubov_sigma_gap = 0.005; // relaxer bogoliubov_sigma_gap (crossover_mode 2)
         double ft_sigma_decouple = 0.003, ft_decouple_exponent = 8., ft_gap_soft = 0.; // relaxer crossover_mode 3 (EoS R)
+        double ft_hf_factor = 1., ft_hf_gap_slope = 3., ft_hf_gap_sigma = 0.003; // relaxer crossover_mode 4 (EoS H)
         bool ft_suppression = 0;         // relaxer use_suppression_factor (not a local EoS: evolutions need 0)
         std::vector<FiniteTempPoint> ft_state; // background thermodynamics on radius_array (draft sign convention)
         void read_finite_temp();         // fill state/radius_array/omega/ft_state from the relaxer; rank 0 only

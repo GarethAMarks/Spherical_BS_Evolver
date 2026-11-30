@@ -105,10 +105,16 @@ void FiniteTempRelaxer::read_parameters(const std::string& filename, bool quiet)
         fill_parameter(current_line, "sigma_gas = ", p_.sigma_gas, quiet);
         fill_parameter(current_line, "crossover_exponent = ", p_.crossover_exponent, quiet);
         fill_parameter(current_line, "sigma_decouple = ", p_.sigma_decouple, quiet);
+        fill_parameter(current_line, "hf_factor = ", p_.hf_factor, quiet);
+        fill_parameter(current_line, "hf_gap_slope = ", p_.hf_gap_slope, quiet);
+        fill_parameter(current_line, "hf_gap_sigma = ", p_.hf_gap_sigma, quiet);
         fill_parameter(current_line, "decouple_exponent = ", p_.decouple_exponent, quiet);
         fill_parameter(current_line, "use_thermal_Y = ", p_.use_thermal_Y, quiet);
         fill_parameter(current_line, "gap_soft = ", p_.gap_soft, quiet);
         fill_parameter(current_line, "compactification_scale = ", p_.compactification_scale, quiet);
+        fill_parameter(current_line, "box_outer_bc = ", p_.box_outer_bc, quiet);
+        fill_parameter(current_line, "sigma0_step = ", p_.sigma0_step, quiet);
+        fill_parameter(current_line, "sigma0_models = ", p_.sigma0_models, quiet);
 
         fill_parameter(current_line, "omega_target = ", p_.omega_target, quiet);
         fill_parameter(current_line, "omega_step = ", p_.omega_step, quiet);
@@ -239,6 +245,13 @@ double FiniteTempRelaxer::thermal_pressure_term(double T, double mu_chem, double
         return bogoliubov_pressure(T, mu_chem, sigma_sq, Xi);
     if (p_.crossover_mode == 3)
         return (Xi < 0.0) ? gapped_qp_pressure(T, mu_chem, std::sqrt(-Xi), sigma_sq, X) : 0.0;
+    if (p_.crossover_mode == 4)
+    {
+        double dD, lnF, kap;
+        const double Delta = hf_gap(std::max(0.0, sigma_sq), dD);
+        bose_gas::lnF_kappa(std::min(700.0, (mu_chem - p_.mu - Delta) / std::max(1e-12, T)), 1, lnF, kap);
+        return std::exp(std::min(700.0, 1.5 * std::log(p_.mu / (2. * kPi)) + 2.5 * std::log(std::max(1e-300, T)) + lnF));
+    }
     const double sig2 = std::max(0.0, sigma_sq);
     const double cph2 = cph_sq(sig2, Xi);
     const double cph = std::sqrt(std::max(1e-12, cph2));
@@ -281,6 +294,19 @@ double FiniteTempRelaxer::bogoliubov_pressure(double T, double mu_chem, double s
                                                 bogoliubov::gap_factor(sig2, p_.bogoliubov_sigma_gap));
     // Beyond the Landau limit P is +inf; return a large finite value so line searches reject the trial.
     return std::isfinite(P) ? P : 1e30;
+}
+
+double FiniteTempRelaxer::hf_gap(double sigma_sq, double& dDelta_ds2) const
+{
+    const double s2 = std::max(0.0, sigma_sq);
+    // Hartree-Fock mass of a thermal particle in the condensate: m_eff^2 = V' + sigma^2 V''
+    const double Vp = d_potential_d_sigma2(std::sqrt(s2)), Vpp = ddV(s2);
+    const double h = 1e-6 + 1e-4 * s2;
+    const double Vppp = (ddV(s2 + h) - ddV(std::max(0.0, s2 - h))) / (s2 + h - std::max(0.0, s2 - h));
+    const double meff = std::sqrt(std::max(1e-12, Vp + s2 * Vpp));
+    const double q = std::sqrt(s2 + p_.hf_gap_sigma * p_.hf_gap_sigma);
+    dDelta_ds2 = p_.hf_factor * (2.0 * Vpp + s2 * Vppp) / (2.0 * meff) + ((q > 0.0) ? p_.hf_gap_slope / (2.0 * q) : 0.0);
+    return p_.hf_factor * (meff - p_.mu) + p_.hf_gap_slope * (q - p_.hf_gap_sigma);
 }
 
 double FiniteTempRelaxer::gapped_qp_pressure(double T, double mu_chem, double mu_c, double sigma_sq, double X) const
@@ -448,6 +474,20 @@ FiniteTempRelaxer::ThermoConjugates FiniteTempRelaxer::conjugates_analytic(
     const double dPsc_dXi = -0.5 * sig2;
 
     const double sup = compute_suppression_factor(r);
+
+    if (p_.crossover_mode == 4 && T >= 1e-12)
+    {
+        double dD, lnF, kap;
+        const double Delta = hf_gap(sig2, dD);
+        const double x = (mu_chem - p_.mu - Delta) / T;
+        bose_gas::lnF_kappa(std::min(700.0, x), 1, lnF, kap);
+        const double Pg = std::exp(std::min(700.0, 1.5 * std::log(p_.mu / (2. * kPi)) + 2.5 * std::log(T) + lnF));
+        out.s = sup * Pg * (2.5 - x * kap) / T;
+        out.n = sup * Pg * kap / T;
+        out.F = 2.0 * (dPsc_ds2 - sup * Pg * kap / T * dD);
+        out.Upsilon = -2.0 * dPsc_dXi;
+        return out;
+    }
 
     if (p_.crossover_mode == 3 && T >= 1e-12)
     {
@@ -846,11 +886,17 @@ void FiniteTempRelaxer::enforce_boundary_values()
     state_.eta[static_cast<size_t>(last)] = 0.0;
     state_.alpha[static_cast<size_t>(last)] = 1.0;
     state_.Xs[static_cast<size_t>(last)] = 1.0;
+    if (boxed_outer_xs() && n >= 5)
+        state_.Xs[static_cast<size_t>(last)] = 2.0 * state_.Xs[static_cast<size_t>(last - 1)] - state_.Xs[static_cast<size_t>(last - 2)];
+    if (boxed_outer_xs() && n >= 5)
+        state_.alpha[static_cast<size_t>(last)] = 1.0 / std::max(1e-12, state_.Xs[static_cast<size_t>(last)]);
     if (!p_.increment_omega)
     {
         state_.omega[static_cast<size_t>(last)] = p_.mu_chem_infty;
         state_.rho[static_cast<size_t>(last)] = 1.0;
     }
+    if (fix_sigma0_)
+        state_.omega[static_cast<size_t>(last)] = state_.omega[static_cast<size_t>(last - 1)];
 
     if (p_.qball_mode)
     {
@@ -968,6 +1014,16 @@ FiniteTempRelaxer::Residuals FiniteTempRelaxer::compute_residuals() const
     R.eta[static_cast<size_t>(last)] = state_.eta[static_cast<size_t>(last)];
     R.alpha[static_cast<size_t>(last)] = state_.alpha[static_cast<size_t>(last)] - 1.0;
     R.Xs[static_cast<size_t>(last)] = state_.Xs[static_cast<size_t>(last)] - 1.0;
+    // Box at finite radius (rbar_max < 1): Xs = 1 there would be a second, wrong boundary condition on the first-order
+    // Hamiltonian constraint (Xs_box = (1 - 2M/r)^{-1/2}); close the centred scheme by linear extrapolation (in rbar) instead.
+    // The lapse is normalised as for a Schwarzschild exterior, alpha Xs = 1 at the box, so that omega and T_inf keep their
+    // meaning "at infinity" (the gas outside the box is neglected).
+    if (boxed_outer_xs() && n >= 5)
+    {
+        R.Xs[static_cast<size_t>(last)] = state_.Xs[static_cast<size_t>(last)] - 2.0 * state_.Xs[static_cast<size_t>(last - 1)]
+            + state_.Xs[static_cast<size_t>(last - 2)];
+        R.alpha[static_cast<size_t>(last)] = state_.alpha[static_cast<size_t>(last)] * state_.Xs[static_cast<size_t>(last)] - 1.0;
+    }
     if (p_.increment_omega)
     {
         R.rho[static_cast<size_t>(last)] = particle_number_from_rho() - target_particle_number_;
@@ -1038,6 +1094,14 @@ FiniteTempRelaxer::Residuals FiniteTempRelaxer::compute_residuals() const
         {
             R.omega[j] = state_.omega[j] - state_.omega[j - 1];
         }
+    }
+
+    if (fix_sigma0_)
+    {
+        // sigma0 continuation: omega is a uniform unknown fixed by sigma(0) = sigma0_target_
+        R.omega[0] = state_.sigma[0] - sigma0_target_;
+        for (int i = 1; i <= last; ++i)
+            R.omega[static_cast<size_t>(i)] = state_.omega[static_cast<size_t>(i)] - state_.omega[static_cast<size_t>(i - 1)];
     }
 
     if (p_.qball_mode)
@@ -1225,6 +1289,11 @@ void FiniteTempRelaxer::build_jacobian_fd(const std::vector<double>& x_base,
                     r_window[base + 1] = ls.eta[kj];
                     r_window[base + 2] = ls.alpha[kj] - 1.0;
                     r_window[base + 3] = ls.Xs[kj] - 1.0;
+                    if (boxed_outer_xs() && n >= 5)
+                    {
+                        r_window[base + 3] = ls.Xs[kj] - 2.0 * ls.Xs[kj - 1] + ls.Xs[kj - 2];
+                        r_window[base + 2] = ls.alpha[kj] * ls.Xs[kj] - 1.0;
+                    }
                     if (!p_.increment_omega)
                     {
                         r_window[base + 4] = ls.omega[kj] - p_.mu_chem_infty;
@@ -1306,6 +1375,8 @@ void FiniteTempRelaxer::build_jacobian_fd(const std::vector<double>& x_base,
                     r_window[base + 2] = ls.alpha[kj] - 1.0;
                     r_window[base + 3] = ls.Xs[kj]    - 1.0;
                 }
+                if (fix_sigma0_)
+                    r_window[base + 4] = (k == 0) ? ls.sigma[0] - sigma0_target_ : ls.omega[kj] - ls.omega[kj - 1];
             }
 
             // In increment_omega mode, R.rho[last] is a global integral of rho and depends on every
@@ -2130,8 +2201,20 @@ bool FiniteTempRelaxer::run(bool quiet)
                           << (charge_mode ? target_particle_number_ : p_.mu_chem_infty) << '\n';
             }
 
+            const RelaxerState state_before = state_;
+            const double omega_before = (stage > 0) ? stages[stage - 1] : p_.mu_chem_infty;
             enforce_boundary_values();
             const bool ok = newton_solve_stage();
+            if (!ok && !charge_mode && p_.sigma0_step != 0.0 && stage > 0)
+            {
+                // keep the last converged model for the sigma0 continuation
+                state_ = state_before;
+                p_.mu_chem_infty = omega_before;
+                if (!quiet)
+                    std::cout << "[warn] Newton stage failed at omega_infty = " << stages[stage] << "; restored the model at "
+                              << omega_before << '\n';
+                return false;
+            }
             if (!ok)
             {
                 if (!quiet)
@@ -2232,9 +2315,8 @@ bool FiniteTempRelaxer::run(bool quiet)
             if (p_.save_model_profiles)
             {
                 // one profile per family member, e.g. for picking SBSE backgrounds along a branch
-                static int model_counter = 0;
                 std::ostringstream name;
-                name << "model_" << std::setw(4) << std::setfill('0') << model_counter++ << ".dat";
+                name << "model_" << std::setw(4) << std::setfill('0') << model_counter_++ << ".dat";
                 write_profile(name.str());
             }
         }
@@ -2244,6 +2326,42 @@ bool FiniteTempRelaxer::run(bool quiet)
     if (!p_.increment_omega)
     {
         const bool omega_ok = run_continuation(false, p_.mu_chem_infty);
+        if (!omega_ok && p_.sigma0_step != 0.0)
+        {
+            if (!quiet)
+                std::cout << "[info] Omega continuation failed; continuing in sigma0 from " << state_.sigma.front()
+                          << " (omega_inf = " << p_.mu_chem_infty << ")\n";
+            fix_sigma0_ = true;
+            for (int k = 0; k < p_.sigma0_models; ++k)
+            {
+                const RelaxerState state_before = state_;
+                sigma0_target_ = state_.sigma.front() - p_.sigma0_step;
+                enforce_boundary_values();
+                const bool ok = newton_solve_stage();
+                if (!ok || !(state_.omega[0] < p_.mu) || !(state_.omega[0] > 0.0))
+                {
+                    state_ = state_before;
+                    if (!quiet)
+                        std::cout << "[warn] sigma0 continuation stopped at sigma0 = " << sigma0_target_ << ", residual = "
+                                  << last_residual_norm_ << '\n';
+                    break;
+                }
+                p_.mu_chem_infty = state_.omega[0];
+                if (!quiet)
+                    std::cout << "[info] sigma0 stage " << (k + 1) << ": sigma0 = " << state_.sigma.front() << ", omega_inf = "
+                              << p_.mu_chem_infty << ", residual = " << last_residual_norm_ << '\n';
+                append_model_summary("bs_models.dat");
+                write_profile(p_.output_profile);
+                if (p_.save_model_profiles)
+                {
+                    std::ostringstream name;
+                    name << "model_" << std::setw(4) << std::setfill('0') << model_counter_++ << ".dat";
+                    write_profile(name.str());
+                }
+            }
+            fix_sigma0_ = false;
+            return true;
+        }
         if (!omega_ok)
         {
             if (!quiet)

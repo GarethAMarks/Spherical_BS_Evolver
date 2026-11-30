@@ -54,10 +54,24 @@ struct RelaxerParams
     //   Delta_X = X / (2 m sigma^2) (X = grad sigma . grad sigma), P_BE = free Bose-Einstein gas decoupled from the
     //   superflow, w = 1 - exp(-(sigma / sigma_decouple)^decouple_exponent). P depends on X, so Y = 1 - 2 dP/dX != 1
     //   enters the sigma equation and the radial pressure.
+    // crossover_mode 4: Hartree-Fock thermal gas ("EoS H"), a single Bose-Einstein gas everywhere whose rest energy is
+    //   raised inside the condensate: P_th = P_BE(T, mu - Delta(sigma^2)),
+    //   Delta = hf_factor (sqrt(V' + sigma^2 V'') - m) + hf_gap_slope (sqrt(sigma^2 + hf_gap_sigma^2) - hf_gap_sigma).
+    //   First term: Hartree-Fock mean field of the condensate on a thermal particle (m_eff^2 = m^2 + 4 lambda sigma^2);
+    //   second: zero-point (finite-size) energy of the excitations, which a local gas misses. No phonons, no dependence
+    //   on X or Xi: Y = 1, Upsilon = sigma^2 (no entrainment, no Landau pole), F_th = -2 n dDelta/dsigma^2.
     int crossover_mode = 0;
+    double hf_factor = 1.0;
+    double hf_gap_slope = 3.0;
+    double hf_gap_sigma = 0.003;
     double sigma_decouple = 0.003;
     double decouple_exponent = 8.0;
     double gap_soft = 0.0; // mode 3: gradient gap delta_eff = (delta + sqrt(delta^2 + gap_soft^2))/2 (0: max(delta, 0)); smooth for X <= 0 in evolutions
+    // sigma0 continuation: if the omega continuation fails (e.g. at a fold of omega_inf(sigma0)), continue the family from
+    // the last converged model in steps of -sigma0_step in the central amplitude, with omega_inf solved for (0: off)
+    double sigma0_step = 0.0;
+    int sigma0_models = 0;
+    int box_outer_bc = 1; // rbar_max < 1 (box): 1 = extrapolate Xs at the box instead of imposing Xs = 1 (0: old behaviour)
     double compactification_scale = 1.0; // r = L rbar / (1 - rbar); L > 1 resolves large radii (gas halo, boxed runs)
     int use_thermal_Y = 1; // mode 3: 0 drops the X-dependence of P_th from the field equations (Y = 1), for diagnostics
     // crossover_mode 2: width (in units of T) of the softened phase-mode gap at mu_c = m; 0 = hard max (kink)
@@ -202,6 +216,9 @@ private:
     double target_particle_number_ = 0.0;
     double last_saved_sigma0_ = 0.0;
     double last_sigma_step_ = 0.0;
+    bool fix_sigma0_ = false;      // sigma0 continuation: sigma(0) = sigma0_target_ imposed, omega_inf unknown
+    double sigma0_target_ = 0.0;
+    int model_counter_ = 0;
     std::set<double> crossed_hi_sigma_thresholds_;
     std::set<double> crossed_lo_sigma_thresholds_;
 
@@ -223,6 +240,8 @@ private:
     double scalar_pressure_term(double sigma_sq, double X, double Xi) const;
     double thermal_pressure_term(double T, double mu_chem, double sigma_sq, double X, double Xi) const;
     double bogoliubov_pressure(double T, double mu_chem, double sigma_sq, double Xi) const;
+    double hf_gap(double sigma_sq, double& dDelta_ds2) const; // crossover_mode 4
+    bool boxed_outer_xs() const { return p_.box_outer_bc && p_.rbar_max < 1.0 - 1e-9 && !p_.qball_mode; }
     double gapped_qp_pressure(double T, double mu_chem, double mu_c, double sigma_sq, double X) const; // crossover_mode 3
     double thermal_Y(double T, double mu_chem, double sigma_sq, double X, double Xi, double r) const;
     // crossover_mode 3: eta * (dY/dr) / Y along the profile, from the local state and its radial derivatives
