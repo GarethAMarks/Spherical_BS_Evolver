@@ -1923,6 +1923,14 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
     // outermost points; constraint_preserving_BC then modifies only the incoming modes there.
     const int j_hi = std::min(owned_end(), constraint_preserving_BCs ? n_gridpoints : n_gridpoints - 2);
     const int n_eval = point_list ? (int)point_list->size() : (j_hi - j_lo);
+
+    //subtracted Gamma-driver: record the conformal connection of the first slice the shift sees (t = 0, or the restart
+    //slice), and drive Gamma^z towards it instead of towards 0
+    if (evolve_shift && shift_gamma_subtract && (int)c_chris_Z0.size() != n_gridpoints)
+    {
+        c_chris_Z0.assign(n_gridpoints, 0.);
+        for (int j = 0; j < n_gridpoints; j++) c_chris_Z0[j] = slice_ptr->states2[j].bssn.c_chris_Z;
+    }
     for (int jj = 0; jj < n_eval; jj++)
     {
         const int j = point_list ? (*point_list)[jj] : (j_lo + jj);
@@ -2004,7 +2012,8 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         double gamma_eff = gamma_fac;
         if (constraint_preserving_BCs && shift_taper_frac > 0.)
             gamma_eff *= shift_taper_w[j];
-        rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + gamma_eff * c_chris_Z - eta * beta): 0.;
+        const double c_chris_Z_target = (shift_gamma_subtract && !c_chris_Z0.empty()) ? c_chris_Z0[j] : 0.;
+        rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + gamma_eff * (c_chris_Z - c_chris_Z_target) - eta * beta): 0.;
        
         // ComplexScalarField RHS for matter variables (uses internal origin regularization and geometric couplings)
         CSF d_z_csf{d_z_phi_re, d_z_phi_im, d_z(v_K_phi_re, j), d_z(v_K_phi_im, j)};
@@ -2813,6 +2822,7 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "k1_theta_inner_factor = ", k1_theta_inner_factor, quiet);
         fill_parameter(current_line, "inner_damp_frac = ", inner_damp_frac, quiet);
         fill_parameter(current_line, "shift_taper_frac = ", shift_taper_frac, quiet);
+        fill_parameter(current_line, "shift_gamma_subtract = ", shift_gamma_subtract, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);
         fill_parameter(current_line, "critical_eps = ", critical_eps, quiet);
         fill_parameter(current_line, "lapse_thresh = ", lapse_thresh, quiet);

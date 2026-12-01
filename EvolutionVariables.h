@@ -245,6 +245,7 @@ class Spacetime
         double c1; //CCZ4 damping params
         double c2;
         double c3 = 0.5;          // CCZ4 kappa3 (1 = fully covariant shift terms); was implicitly 1 + 1.5 sigma_BSSN before
+        bool shift_gamma_subtract = 0; //if 1, the Gamma-driver drives Gamma^z towards its initial value instead of 0 (no drift to isotropic-like gauge)
         bool covariant_Z4 = 1;    // if true, kappa1 damping terms are not multiplied by the lapse (needed for punctures)
         bool theta_off; //disable theta evolution, essentially reducing to re-formulated BSSN-- deprecated now
 
@@ -488,6 +489,7 @@ class Spacetime
         void slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped_levels, const std::vector<int>* point_list, bool do_outer_BC);
         //per-point weights of the shift taper and of the CCZ4 outer chi-dissipation taper (fixed in time; filled in evolve())
         std::vector<double> shift_taper_w, chi_ko_w;
+        std::vector<double> c_chris_Z0; //Gamma^z of the first slice the shift sees (shift_gamma_subtract)
         void fill_taper_weights();
         void make_A_traceless(BSSNSlice* slice_ptr);
         void compute_diagnostics(BSSNSlice* slice_ptr);
