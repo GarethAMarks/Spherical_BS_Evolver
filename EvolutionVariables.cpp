@@ -945,11 +945,7 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
     tk::spline s_E, s_Phi_e, s_Omega; // charged stars only
     if (boson_star.charged)
     {
-        if (isotropic)
-        {
-            cerr << "ERROR: charged boson star initial data are only supported in polar-areal coordinates (isotropic = 0)" << endl;
-            exit(1);
-        }
+        // isotropic charged data come from make_charged_id.py write --isotropic, with E^z the isotropic radial component
         s_E.set_boundary(tk::spline::second_deriv, 0.0, tk::spline::second_deriv, 0.0); // E^z is odd: E'' = 0 at z = 0
         s_Phi_e.set_boundary(tk::spline::first_deriv, 0.0, tk::spline::second_deriv, 0.0);
         s_Omega.set_boundary(tk::spline::first_deriv, 0.0, tk::spline::second_deriv, 0.0);

@@ -190,6 +190,48 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
                           Mhat=s0**2 * M, Nhat=s0**3 * Ntot))
 
 
+def to_isotropic(s0, q, r_sol, Y, z_nodes, pert=None, rsf=None, h_fine=0.002):
+    """Rewrite the star at isotropic-radius nodes z_nodes (gamma_ij = psi^4 delta_ij, psi = sqrt(R / z)).
+    Pass 1 builds the areal star on a fine grid and integrates ln z = ln R + int_0^R (X - 1) / R' dR' + C, with C fixed so
+    that z(R) matches the Reissner-Nordstrom isotropic radius at the outer point. Pass 2 re-integrates the star at the
+    areal radii R(z_j) (DOP853 dense output, so all fields are exact ODE values there); only the map R(z) carries the
+    quintic-spline interpolation error of pass 1. E^z is converted to the isotropic radial component, E^z = Q z / R^3."""
+    from scipy.integrate import cumulative_trapezoid
+    # areal outer radius needed: z_out + M + a margin (z ~ R - M far out)
+    R_out = z_nodes[-1] * 1.25 + 80.0
+    Rf = np.arange(0.0, R_out + h_fine / 2, h_fine)
+    fine = build_star(s0, q, r_sol, Y, Rf, pert=pert, rsf=rsf)
+    M, Q = fine['meta']['M'], fine['meta']['Q']
+    X = fine['X']
+    g = np.zeros_like(Rf); g[1:] = (X[1:] - 1.0) / Rf[1:]
+    # (X - 1)/R -> 0 linearly at the origin: Simpson-accurate cumulative integral via a quintic spline of g
+    sg = make_interp_spline(Rf, g, k=5)
+    I = sg.antiderivative()(Rf) - sg.antiderivative()(0.0)
+    Re = Rf[-1]
+    z_RN = 0.5 * (Re - M + np.sqrt((Re - M)**2 + Q**2 - M**2))
+    C = np.log(z_RN) - np.log(Re) - I[-1]
+    zf = np.zeros_like(Rf); zf[1:] = Rf[1:] * np.exp(I[1:] + C)
+    if zf[-1] < z_nodes[-1]:
+        raise RuntimeError('isotropic map does not reach the outer node; increase R_out')
+    # R(z): spline in z of the ratio R/z (smooth, -> exp(-C) at the origin)
+    ratio = np.empty_like(Rf); ratio[1:] = Rf[1:] / zf[1:]; ratio[0] = np.exp(-C)
+    sR = make_interp_spline(zf, ratio, k=5)
+    Rz = z_nodes * sR(z_nodes)
+    star = build_star(s0, q, r_sol, Y, Rz, pert=pert, rsf=rsf)
+    # Q(R) back from the areal E^z = Q / (R^2 X)
+    Qr = star['Ez'] * Rz**2 * star['X']
+    psi_c = np.sqrt(sR(z_nodes))                     # conformal factor sqrt(R / z)
+    Ez_iso = np.where(z_nodes > 0, Qr * z_nodes / np.maximum(Rz, 1e-300)**3, 0.0)
+    out = dict(star)
+    out.update(r=z_nodes, X=psi_c, Ez=Ez_iso, R_areal=Rz)
+    # radii in the metadata (R_wall, r_99, r_norm: r_norm sets SBSE's constraint-norm domain) -> isotropic radius,
+    # from the fine areal star (pass 2 only samples the wall at the isotropic node spacing)
+    fm = fine['meta']
+    iso_radii = {k: float(np.interp(fm[k], Rf, zf)) for k in ('R_wall', 'r_99', 'r_norm')}
+    out['meta'] = dict(star['meta'], **iso_radii, R_wall_areal=fm['R_wall'], r_norm_areal=fm['r_norm'], isotropic=1, iso_R_of_z_err=float(np.max(np.abs(sR(zf[::50]) * zf[::50] - Rf[::50]))))
+    return out
+
+
 def write_star(star, fname, extra=None):
     meta = dict(star['meta'])
     if extra:
@@ -198,6 +240,8 @@ def write_star(star, fname, extra=None):
         fh.write('# charged solitonic boson star for SBSE (charged = 1); written by charged_bs/make_charged_id.py\n')
         for k, val in meta.items():
             fh.write('# %s = %.16g\n' % (k, val))
+        if meta.get('isotropic'):
+            fh.write('# isotropic data: r is the isotropic radius and the X column is the conformal factor psi\n')
         cols = [star['r'], star['A'], star['X'], star['lnalpha'], star['Ez'], star['Phi_e'], star['Omega']]
         if star.get('psi') is not None:
             cols.append(star['psi'])
@@ -264,6 +308,8 @@ def main():
                    help='add a time-symmetric massless real scalar Gaussian (evolve with add_real_field = 1)')
     w.add_argument('--pert', type=float, nargs=3, metavar=('EPS', 'R0', 'WIDTH'),
                    help='add EPS*A(0)*exp(-(r-R0)^2/WIDTH^2) to the scalar amplitude (EPS > 0 adds matter)')
+    w.add_argument('--isotropic', action='store_true',
+                   help='write at isotropic-radius nodes (evolve with isotropic = 1); --rsf/--pert radii stay areal')
     a = ap.parse_args()
 
     if a.cmd == 'trace':
@@ -302,7 +348,10 @@ def main():
                       'star\'s values)' % (par.get('sigma'), par.get('solitonic'), fam['s0']))
         r_sol, Y = (row['r'], row['Y']) if a.no_refine else refine_row(fam, row)
         r_nodes = np.linspace(0.0, R, n)
-        star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf)
+        if a.isotropic:
+            star = to_isotropic(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf)
+        else:
+            star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf)
         write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2, **({} if a.pert is None else dict(pert_eps=a.pert[0], pert_r0=a.pert[1], pert_width=a.pert[2])), **({} if a.rsf is None else dict(real_amp=a.rsf[0], real_center=a.rsf[1], real_sigma=a.rsf[2]))))
         mt = star['meta']
         print('wrote %s: sigma0=%g qhat=%g Wc2=%.5f  M=%.6g Q=%.6g Q/M=%.6f N=%.6g omega=%.6g R_wall=%.3f C=%.4f '

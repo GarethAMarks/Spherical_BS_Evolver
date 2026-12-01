@@ -1343,6 +1343,7 @@ void BosonStar::read_charged_data(std::string filename)
     }
 
     double sigma_file = sigma, mu_file = mu, N_file = 0., r99_file = -1.;
+    bool iso_file = false; // file written with make_charged_id.py write --isotropic: r is the isotropic radius, X column = psi
     vector<double> r, A, X, L, E, P, W, Psi;
     string line;
     while (getline(file, line))
@@ -1363,7 +1364,8 @@ void BosonStar::read_charged_data(std::string filename)
                 else if (key == "Q") Q_charge = val;
                 else if (key == "N") N_file = val;
                 else if (key == "r_99" && r99_file < 0.) r99_file = val;
-                else if (key == "r_norm") r99_file = val; // radius enclosing all but 1e-6 of N: sets the constraint-norm domain
+                else if (key == "r_norm") r99_file = val;
+                else if (key == "isotropic") iso_file = (val != 0.); // radius enclosing all but 1e-6 of N: sets the constraint-norm domain
             }
             continue;
         }
@@ -1393,6 +1395,12 @@ void BosonStar::read_charged_data(std::string filename)
              << " (solitonic, lambda = 0, D = 4); overriding the BSParams.par values" << endl;
     sigma = sigma_file; mu = mu_file; solitonic = 1; lambda = 0.; D = 4.;
     charged = true;
+    if (iso_file != (bool)isotropic)
+    {
+        cerr << "ERROR: " << filename << " is in " << (iso_file ? "isotropic" : "polar-areal") << " coordinates but isotropic = "
+             << isotropic << "; regenerate it (make_charged_id.py write" << (isotropic ? " --isotropic" : "") << ") or change isotropic" << endl;
+        exit(1);
+    }
 
     const double dr = R / (n_gridpoints - 1.);
     state.assign(n_gridpoints, FieldState{});
@@ -1444,6 +1452,18 @@ void BosonStar::read_charged_data(std::string filename)
     else if (!Psi.empty())
         cout << "WARNING: " << filename << " has a real scalar (psi) column but add_real_field = 0; it is ignored "
              << "and the metric in the file includes its energy" << endl;
+
+    // isotropic data: the file's radius is already the isotropic one and its X column is the conformal factor psi
+    // (gamma_ij = psi^4 delta_ij); the evolution reads these arrays directly (no fill_isotropic_arrays for charged stars)
+    if (iso_file)
+    {
+        psi_iso_array.resize(n_gridpoints); phi_iso_array.resize(n_gridpoints); A_iso_array.resize(n_gridpoints);
+        for (int k = 0; k < n_gridpoints; k++)
+        {
+            psi_iso_array[k] = state[k].X; phi_iso_array[k] = state[k].phi; A_iso_array[k] = state[k].A;
+        }
+        if (add_real_field) rsf_iso_array = rsf_array;
+    }
 
     // eta: A' = X eta (only used by diagnostics of the BS solver)
     for (int k = 1; k < n_gridpoints - 1; k++)
