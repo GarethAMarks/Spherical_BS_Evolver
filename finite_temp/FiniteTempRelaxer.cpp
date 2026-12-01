@@ -115,6 +115,8 @@ void FiniteTempRelaxer::read_parameters(const std::string& filename, bool quiet)
         fill_parameter(current_line, "box_outer_bc = ", p_.box_outer_bc, quiet);
         fill_parameter(current_line, "sigma0_step = ", p_.sigma0_step, quiet);
         fill_parameter(current_line, "sigma0_models = ", p_.sigma0_models, quiet);
+        fill_parameter(current_line, "arclength_step = ", p_.arclength_step, quiet);
+        fill_parameter(current_line, "arclength_models = ", p_.arclength_models, quiet);
 
         fill_parameter(current_line, "omega_target = ", p_.omega_target, quiet);
         fill_parameter(current_line, "omega_step = ", p_.omega_step, quiet);
@@ -1099,7 +1101,7 @@ FiniteTempRelaxer::Residuals FiniteTempRelaxer::compute_residuals() const
     if (fix_sigma0_)
     {
         // sigma0 continuation: omega is a uniform unknown fixed by sigma(0) = sigma0_target_
-        R.omega[0] = state_.sigma[0] - sigma0_target_;
+        R.omega[0] = arclength_ ? arclength_row(state_.sigma[0], state_.omega[0]) : state_.sigma[0] - sigma0_target_;
         for (int i = 1; i <= last; ++i)
             R.omega[static_cast<size_t>(i)] = state_.omega[static_cast<size_t>(i)] - state_.omega[static_cast<size_t>(i - 1)];
     }
@@ -1376,7 +1378,8 @@ void FiniteTempRelaxer::build_jacobian_fd(const std::vector<double>& x_base,
                     r_window[base + 3] = ls.Xs[kj]    - 1.0;
                 }
                 if (fix_sigma0_)
-                    r_window[base + 4] = (k == 0) ? ls.sigma[0] - sigma0_target_ : ls.omega[kj] - ls.omega[kj - 1];
+                    r_window[base + 4] = (k == 0) ? (arclength_ ? arclength_row(ls.sigma[0], ls.omega[0]) : ls.sigma[0] - sigma0_target_)
+                                                  : ls.omega[kj] - ls.omega[kj - 1];
             }
 
             // In increment_omega mode, R.rho[last] is a global integral of rho and depends on every
@@ -2332,6 +2335,8 @@ bool FiniteTempRelaxer::run(bool quiet)
                 std::cout << "[info] Omega continuation failed; continuing in sigma0 from " << state_.sigma.front()
                           << " (omega_inf = " << p_.mu_chem_infty << ")\n";
             fix_sigma0_ = true;
+            RelaxerState prev_model = state_;
+            bool have_prev = false;
             for (int k = 0; k < p_.sigma0_models; ++k)
             {
                 const RelaxerState state_before = state_;
@@ -2346,6 +2351,8 @@ bool FiniteTempRelaxer::run(bool quiet)
                                   << last_residual_norm_ << '\n';
                     break;
                 }
+                prev_model = state_before;
+                have_prev = true;
                 p_.mu_chem_infty = state_.omega[0];
                 if (!quiet)
                     std::cout << "[info] sigma0 stage " << (k + 1) << ": sigma0 = " << state_.sigma.front() << ", omega_inf = "
@@ -2358,6 +2365,59 @@ bool FiniteTempRelaxer::run(bool quiet)
                     name << "model_" << std::setw(4) << std::setfill('0') << model_counter_++ << ".dat";
                     write_profile(name.str());
                 }
+            }
+            if (have_prev && p_.arclength_models > 0 && p_.arclength_step > 0.0)
+            {
+                // pseudo-arclength continuation in the scaled (sigma0, omega_inf) plane with a secant predictor
+                if (!quiet)
+                    std::cout << "[info] Arclength continuation from sigma0 = " << state_.sigma.front() << '\n';
+                arclength_ = true;
+                RelaxerState cur = state_;
+                RelaxerState prv = prev_model;
+                double ds = p_.arclength_step;
+                int fails = 0;
+                for (int k = 0; k < p_.arclength_models; ++k)
+                {
+                    const double dsg = (cur.sigma[0] - prv.sigma[0]) / 0.01, dom = (cur.omega[0] - prv.omega[0]) / 0.01;
+                    const double len = std::sqrt(dsg * dsg + dom * dom);
+                    if (!(len > 0.0)) break;
+                    al_tsig_ = dsg / len; al_tom_ = dom / len; al_sig_prev_ = cur.sigma[0]; al_om_prev_ = cur.omega[0]; al_ds_ = ds;
+                    auto extrap = [&](const std::vector<double>& a, const std::vector<double>& b, std::vector<double>& out)
+                    {
+                        for (size_t i = 0; i < out.size() && i < a.size() && i < b.size(); ++i)
+                            out[i] = a[i] + (a[i] - b[i]) * (ds / len);
+                    };
+                    state_ = cur;
+                    extrap(cur.sigma, prv.sigma, state_.sigma); extrap(cur.eta, prv.eta, state_.eta);
+                    extrap(cur.alpha, prv.alpha, state_.alpha); extrap(cur.Xs, prv.Xs, state_.Xs);
+                    extrap(cur.omega, prv.omega, state_.omega); extrap(cur.rho, prv.rho, state_.rho);
+                    enforce_boundary_values();
+                    const bool ok = newton_solve_stage();
+                    if (!ok || !(state_.omega[0] < p_.mu) || !(state_.omega[0] > 0.0) || !(state_.sigma[0] > 0.0))
+                    {
+                        state_ = cur;
+                        if (++fails > 3) break;
+                        ds *= 0.5; --k;
+                        if (!quiet) std::cout << "[warn] arclength step failed; halving to " << ds << '\n';
+                        continue;
+                    }
+                    fails = 0;
+                    prv = cur; cur = state_;
+                    p_.mu_chem_infty = state_.omega[0];
+                    if (!quiet)
+                        std::cout << "[info] arclength stage " << (k + 1) << ": sigma0 = " << state_.sigma.front() << ", omega_inf = "
+                                  << p_.mu_chem_infty << ", residual = " << last_residual_norm_ << '\n';
+                    append_model_summary("bs_models.dat");
+                    write_profile(p_.output_profile);
+                    if (p_.save_model_profiles)
+                    {
+                        std::ostringstream name;
+                        name << "model_" << std::setw(4) << std::setfill('0') << model_counter_++ << ".dat";
+                        write_profile(name.str());
+                    }
+                    if (ds < p_.arclength_step) ds = std::min(p_.arclength_step, 1.5 * ds);
+                }
+                arclength_ = false;
             }
             fix_sigma0_ = false;
             return true;

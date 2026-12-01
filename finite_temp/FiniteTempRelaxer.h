@@ -71,6 +71,10 @@ struct RelaxerParams
     // the last converged model in steps of -sigma0_step in the central amplitude, with omega_inf solved for (0: off)
     double sigma0_step = 0.0;
     int sigma0_models = 0;
+    // after the sigma0 continuation stops, continue with pseudo-arclength steps of this size in the
+    // scaled (sigma0/0.01, omega_inf/0.01) plane, to follow the family through a fold (0: off)
+    double arclength_step = 0.0;
+    int arclength_models = 0;
     int box_outer_bc = 1; // rbar_max < 1 (box): 1 = extrapolate Xs at the box instead of imposing Xs = 1 (0: old behaviour)
     double compactification_scale = 1.0; // r = L rbar / (1 - rbar); L > 1 resolves large radii (gas halo, boxed runs)
     int use_thermal_Y = 1; // mode 3: 0 drops the X-dependence of P_th from the field equations (Y = 1), for diagnostics
@@ -218,6 +222,12 @@ private:
     double last_sigma_step_ = 0.0;
     bool fix_sigma0_ = false;      // sigma0 continuation: sigma(0) = sigma0_target_ imposed, omega_inf unknown
     double sigma0_target_ = 0.0;
+    bool arclength_ = false;       // with fix_sigma0_: R.omega[0] is the pseudo-arclength constraint below
+    double al_tsig_ = 0.0, al_tom_ = 0.0, al_sig_prev_ = 0.0, al_om_prev_ = 0.0, al_ds_ = 0.0;
+    double arclength_row(double sigma0, double omega0) const
+    {
+        return al_tsig_ * (sigma0 - al_sig_prev_) / 0.01 + al_tom_ * (omega0 - al_om_prev_) / 0.01 - al_ds_;
+    }
     int model_counter_ = 0;
     std::set<double> crossed_hi_sigma_thresholds_;
     std::set<double> crossed_lo_sigma_thresholds_;
