@@ -23,6 +23,9 @@ int BSSNSlice::outer_last_j = -1;
 int BSSNSlice::forced_res_fac = 0;
 int BSSNSlice::forced_below_j = -1;
 const std::vector<int>* BSSNSlice::level_table = nullptr;
+const std::vector<double>* BSSNSlice::map_z = nullptr;
+const std::vector<double>* BSSNSlice::map_inv_zx = nullptr;
+const std::vector<double>* BSSNSlice::map_zxx_over_zx = nullptr;
 
 using std::cout;
 using std::cin;
@@ -544,6 +547,7 @@ void BSSNSlice::build_stencil(int index, DerivStencil& st) const
     st.flip1 = (index == 0);
     st.h = res_fac * dr;
     st.h2 = pow(st.h, 2);
+    st.index = index;
 }
 
 //Derivative of a variable from a prebuilt stencil (same arithmetic as the original d_z)
@@ -584,6 +588,31 @@ double BSSNSlice::d_z_with(bssn_var var, const DerivStencil& st, int order) cons
     if (st.flip1 && parity_is_odd)
         F[1] = -F[1];
 
+    if (map_inv_zx) //non-uniform grid: x-derivatives, then the chain rule
+    {
+        const double h = st.h;
+        double dx1, dx2 = 0.;
+        if (st.outer_pos != 0)
+        {
+            dx1 = (st.outer_pos == 5) ? p5_stencil(h, F[0], F[1], F[2], F[3], F[4]) : p4_stencil(h, F[0], F[1], F[2], F[3], F[4]);
+            if (order == 2)
+                dx2 = (st.outer_pos == 5) ? (11. * F[0] - 56. * F[1] + 114. * F[2] - 104. * F[3] + 35. * F[4]) / (12. * h * h)
+                                          : (-F[0] + 4. * F[1] + 6. * F[2] - 20. * F[3] + 11. * F[4]) / (12. * h * h);
+        }
+        else
+        {
+            dx1 = fivePointDeriv(h, 1, F[0], F[1], F[2], F[3], F[4]);
+            if (order == 2)
+                dx2 = fivePointDeriv(h, 2, F[0], F[1], F[2], F[3], F[4]);
+        }
+        if (order != 1 && order != 2)
+        {
+            cerr << "ERROR: non-uniform grid derivatives only implemented for first and second order" << endl;
+            exit(1);
+        }
+        return to_z_deriv(st.index, order, dx1, dx2);
+    }
+
     if (st.outer_pos != 0)
     {
         const double h = st.h;
@@ -623,7 +652,7 @@ double BSSNSlice::make_tangherlini (double m, double min_chi, double D)
 
     for (int j = 0; j < n_gridpoints; j++)
     {
-        double r = ( (j + 0.5) * dr);
+        double r = map_z ? (*map_z)[j] : ( (j + 0.5) * dr);
 
         //conformal factor in isotropic convention
         double psi = 1. + pow(m, D - 3.) / (4 * pow(r, D - 3.));
@@ -667,7 +696,9 @@ void Spacetime::apply_damping_at_point(int j,
             if (J[k] < 0) J[k] = -J[k] - BSSNSlice::origin_mirror_shift;
     }
 
-    const double h = dr * res_fac;
+    //on a non-uniform grid the dissipation acts on the x-stencil with the local physical spacing dz = (dz/dx) dx, so its
+    //strength per unit time follows the local resolution
+    const double h = nonuniform_grid ? zx_coord[j] * dr : dr * res_fac;
     const double d_mult = damping_factor * ((h * h * h * h * h) / 64.0);
 
     // references for State stencil
@@ -745,8 +776,8 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
     // asymptotic states and their derivatives where relevant
     State asymp_state{}; // matter part zero by default
     // radii of the two outermost active points (including the cell-centring offset)
-    const double r4 = (last_active_j - res_fac + grid_offset) * dr;
-    const double r5 = (last_active_j + grid_offset) * dr;
+    const double r4 = zpos(last_active_j - res_fac);
+    const double r5 = zpos(last_active_j);
     asymp_state.bssn = (BSSNState){chi_asymp(r4), h_zz_asymp(r4), h_ww_asymp(r4), 0., 0., 0., chris_Z_asymp(r4), alpha_asymp(r4), 0.};
     State asymp_deriv{}; // r-derivative of asymptotic expansion (matter zero)
     asymp_deriv.bssn = (BSSNState){d_chi_asymp(r4), d_h_zz_asymp(r4), d_h_ww_asymp(r4), 0., 0., 0., d_chris_Z_asymp(r4), d_alpha_asymp(r4), 0.};
@@ -954,8 +985,8 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
 
     for (int j = 0; j < n_gridpoints; j++)
     {
-        // cell- or vertex-centered coordinate
-        double z = (j + 0.5 * (double)cell_centered) * dr;
+        // cell- or vertex-centered coordinate (physical radius on a non-uniform grid)
+        double z = z_at(j, dr, 0.5 * (double)cell_centered);
 
         // Interpolate X (areal conformal factor) or psi (isotropic conformal factor)
         double X_interp = 1.;
@@ -1048,7 +1079,7 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
     origin_mirror_shift = cell_centered ? 1 : 0;
     for (int j = 0; j < n_gridpoints; j++)
     {
-        double z = (j + 0.5 * (double)cell_centered) * dr; // cell- or vertex-centred coordinate, as in the loop above
+        double z = z_at(j, dr, 0.5 * (double)cell_centered); // cell- or vertex-centred coordinate, as in the loop above
 
         // inverse metric components, for convenience
         double h_ZZ = 1 / states2[j].bssn.h_zz;
@@ -1088,7 +1119,7 @@ void BSSNSlice::write_slice(std::string file_name)
         if (use_CCZ4)
             theta0 = theta[j];
 
-    data_file <<  std::setprecision (16) << (j) * dr << "   " << states2[j].bssn.chi << "    " << states2[j].bssn.h_zz << "    " << states2[j].bssn.h_ww  << "    " << states2[j].bssn.A_zz
+    data_file <<  std::setprecision (16) << (map_z ? (*map_z)[j] : (j) * dr) << "   " << states2[j].bssn.chi << "    " << states2[j].bssn.h_zz << "    " << states2[j].bssn.h_ww  << "    " << states2[j].bssn.A_zz
         << "   " << states2[j].bssn.A_ww << "    " << states2[j].bssn.K << "    " << states2[j].bssn.c_chris_Z  << "    " << states2[j].csf.phi_re << "    " << states2[j].csf.phi_im
         << "   " << states2[j].csf.K_phi_re << "    " << states2[j].csf.K_phi_im << "    " << states2[j].bssn.alpha << "    " << states2[j].bssn.beta << "    " <<  theta0
         << "   " << states2[j].rsf.psi << "    " << states2[j].rsf.K_psi << endl;
@@ -1235,6 +1266,30 @@ double Spacetime::d_z(bssn_var var, int index, int order = 1)
 
     const double* F = deriv_vals[var];
     const BSSNSlice::DerivStencil& st = deriv_cache;
+    if (BSSNSlice::map_inv_zx) //non-uniform grid: same stencils in x, then the chain rule
+    {
+        double dx1, dx2 = 0.;
+        const double h = st.h;
+        if (st.outer_pos != 0)
+        {
+            dx1 = (st.outer_pos == 5) ? p5_stencil(h, F[0], F[1], F[2], F[3], F[4]) : p4_stencil(h, F[0], F[1], F[2], F[3], F[4]);
+            if (order == 2)
+                dx2 = (st.outer_pos == 5) ? (11. * F[0] - 56. * F[1] + 114. * F[2] - 104. * F[3] + 35. * F[4]) / (12. * h * h)
+                                          : (-F[0] + 4. * F[1] + 6. * F[2] - 20. * F[3] + 11. * F[4]) / (12. * h * h);
+        }
+        else
+        {
+            dx1 = ((1.0 / 12.0) * F[0] - (2.0 / 3.0) * F[1] + (2.0 / 3.0) * F[3] - (1.0 / 12.0) * F[4]) / h;
+            if (order == 2)
+                dx2 = ((-1.0 / 12.0) * F[0] + (4.0 / 3.0) * F[1] - (5.0 / 2.0) * F[2] + (4.0 / 3.0) * F[3] - (1.0 / 12.0) * F[4]) / st.h2;
+        }
+        if (order != 1 && order != 2)
+        {
+            cerr << "ERROR: non-uniform grid derivatives only implemented for first and second order" << endl;
+            exit(1);
+        }
+        return BSSNSlice::to_z_deriv(index, order, dx1, dx2);
+    }
     if (st.outer_pos != 0)
     {
         const double h = st.h;
@@ -1315,7 +1370,7 @@ void Spacetime::constraint_preserving_BC(BSSNSlice& rhs, int res_fac, BSSNSlice*
 
     const BSSNState& s = slice_ptr->states2[jN].bssn;
     BSSNState& r = rhs.states2[jN].bssn;
-    const double z = (jN + grid_offset) * dr;
+    const double z = zpos(jN);
     const double chi = std::max(min_chi, s.chi);
     const double a = s.h_zz, b = s.h_ww, alpha = s.alpha, K = s.K;
     const double A_a = s.A_zz / a;
@@ -1362,7 +1417,7 @@ void Spacetime::constraint_preserving_BC(BSSNSlice& rhs, int res_fac, BSSNSlice*
     for (int k = 0; k < 5; k++)
     {
         const BSSNState& sk = slice_ptr->states2[jj[k]].bssn;
-        const double zk = (jj[k] + grid_offset) * dr;
+        const double zk = zpos(jj[k]);
         Aa[k] = sk.A_zz / sk.h_zz; Kv[k] = sk.K; chiv[k] = sk.chi; hwwv[k] = sk.h_ww;
         const double dhzz = slice_ptr->d_z(v_h_zz, jj[k], 1), dhww = slice_ptr->d_z(v_h_ww, jj[k], 1);
         const double Gam_h = 0.5 * dhzz / (sk.h_zz * sk.h_zz) - 0.5 * n * dhww / (sk.h_zz * sk.h_ww)
@@ -1503,9 +1558,14 @@ double Spacetime::d_chris_Z_asymp(double r)
 }
 
  // returns RHS as {chi, eta} where eta is the radial derivative of chi
- vector<double> Spacetime::ham_init_rhs(double r, double chi, double eta)
+ vector<double> Spacetime::ham_init_rhs(double r, double chi, double eta, double x)
  {
-    //grid point j sits at (j + grid_offset) dr; the interpolation below works with the node-relative coordinate
+    //grid point j sits at (j + grid_offset) dr; the interpolation below works with the node-relative coordinate.
+    //On a non-uniform grid the nodes are uniform in the computational coordinate x, so interpolate in x instead
+    //(r is then only used for the regular 1/r term).
+    const double r_phys = r;
+    if (x >= 0.)
+        r = x;
     const double rr = r - grid_offset * dr;
     int k = floor(rr / dr) - 1;
     while (k * dr < rr)
@@ -1545,7 +1605,7 @@ double Spacetime::d_chris_Z_asymp(double r)
     //R = (D - 2) [lap(chi) - (D + 1) chi'^2 / (4 chi)] = 16 pi rho, with lap(chi) = chi'' + (D - 2) chi' / r
     double eta_rhs = (D + 1.) * eta * eta / (4. * chi) + 16. * M_PI * rho0 / (D - 2.);
 
-    r = rr + grid_offset * dr; //back to the physical radius for the regular 1/r term
+    r = (x >= 0.) ? r_phys : rr + grid_offset * dr; //back to the physical radius for the regular 1/r term
     if (r > 0.) eta_rhs -= (D - 2.) * eta / r;
     else eta_rhs /= (D - 1.); // in the limit r -> 0, eta / r is replaced by d_r(eta), so net effect is to divide the usual RHS by D - 1
 
@@ -1588,6 +1648,51 @@ double Spacetime::d_chris_Z_asymp(double r)
         eta = eta + (h / 6.) * (e1 + 2 * e2 + 2 * e3 + e4);
     };
 
+    //Non-uniform grid: integrate d chi/dx = z_x eta, d eta/dx = z_x eta_rhs(z(x)) in the computational coordinate x, whose
+    //nodes are uniform; sources are interpolated in x and z(x), z_x(x) are evaluated from the map at the RK4 sub-points.
+    if (nonuniform_grid)
+    {
+        auto rk4_step_x = [&](double x, double hx, double& chi_v)
+        {
+            double cx[4], ex[4];
+            const double xs[4] = {x, x + 0.5 * hx, x + 0.5 * hx, x + hx};
+            const double wts[4] = {0., 0.5, 0.5, 1.};
+            double chi_s = chi_v, eta_s = eta;
+            for (int q = 0; q < 4; q++)
+            {
+                if (q > 0) { chi_s = chi_v + wts[q] * hx * cx[q - 1]; eta_s = eta + wts[q] * hx * ex[q - 1]; }
+                const double zr = grid_map_r(xs[q]), g = grid_map_g(xs[q]);
+                const vector<double> f = ham_init_rhs(zr, chi_s, eta_s, xs[q]);
+                cx[q] = g * f[0];
+                ex[q] = g * f[1];
+            }
+            chi_v = chi_v + (hx / 6.) * (cx[0] + 2 * cx[1] + 2 * cx[2] + cx[3]);
+            eta = eta + (hx / 6.) * (ex[0] + 2 * ex[1] + 2 * ex[2] + ex[3]);
+        };
+        if (cell_centered)
+        {
+            double chi_c = (9. * s.states2[0].bssn.chi - s.states2[1].bssn.chi) / 8.; //even fit (the map is odd, so chi is even in x)
+            rk4_step_x(0., 0.5 * dr, chi_c);
+            s.states2[0].bssn.chi = chi_c;
+        }
+        for (int j = 0; j < n_gridpoints - 1; j++)
+        {
+            double chi_next = s.states2[j].bssn.chi;
+            rk4_step_x((j + grid_offset) * dr, dr, chi_next);
+            s.states2[j + 1].bssn.chi = chi_next;
+            if (isnan(s.states2[j + 1].bssn.chi))
+            {
+                cout << "ERROR: constraint solver produced nan's on step " << j  << endl;
+                return;
+            }
+        }
+        for (int j = 0; j < n_gridpoints; j++)
+            s.states2[j].bssn.alpha = (D == 4.) ? sqrt(s.states2[j].bssn.chi) : pow(s.states2[j].bssn.chi, 0.5 * (D - 3.));
+        if (!quiet)
+            cout << "Successfully ran constraint solver (non-uniform grid)" << endl;
+        return;
+    }
+
     //On a cell-centred grid point j is at (j + 1/2) dr: start from the regular centre r = 0 (chi even, so chi(0) from a
     //quadratic even fit through the first two points) and take a half step to the first point; then full steps as before.
     if (cell_centered)
@@ -1628,7 +1733,7 @@ double Spacetime::d_chris_Z_asymp(double r)
 void Spacetime::auxiliary_quantities_at_point(BSSNSlice* slice_ptr, int j)
 {
     const double n = D - 2.;
-    const double z = (j + grid_offset) * dr;
+    const double z = zpos(j);
 
     const double invDm1 = 1.0 / (D - 1.);
 
@@ -1841,7 +1946,7 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         if (!point_list && (!active_points[j] || refinement_levels[j] > max_ref - skipped_levels))//perform no calculations and skip on inactive points
             continue;
 
-        double z = (j + grid_offset) * dr;
+        double z = zpos(j);
 
         //shorthand versions of the state vars on desired slice for convenience
         const double chi = max(min_chi, slice_ptr->states2[j].bssn.chi);
@@ -2028,7 +2133,7 @@ double Spacetime::slice_mass(BSSNSlice* slice_ptr)
         if (!active_points[j]) //perform no computations on inactive points
             continue;
 
-    double z = (j + grid_offset) * dr;
+    double z = zpos(j);
     const double& chi = slice_ptr->states2[j].bssn.chi;
 
         // M = (Omega_n / 16 pi) int psi^{(D+1)/(D-3)} R^(3) z^{D-2} dz, with psi^{(D+1)/(D-3)} = chi^{-(D+1)/4} (chi^{-5/4} in D = 4)
@@ -2050,7 +2155,7 @@ double Spacetime::ms_mass_at_point(BSSNSlice* slice_ptr, int j)
 {
     const double n = D - 2.;
     const double dr_local = R / ((double)n_gridpoints - 1.0);
-    const double z = (j + grid_offset) * dr_local;
+    const double z = nonuniform_grid ? z_coord[j] : (j + grid_offset) * dr_local;
     if (z <= 0.)
         return 0.;
 
@@ -2072,6 +2177,11 @@ double Spacetime::slice_ms_mass(BSSNSlice* slice_ptr, double r_frac)
 
     // nearest gridpoint to the target radius, kept clear of the outer-boundary stencils, then stepped down to an active point
     int j = (int)std::lround(r_frac * R / dr_local - grid_offset);
+    if (nonuniform_grid) //nearest point to the same fraction of the physical outer radius
+    {
+        const double z_target = r_frac * z_coord[n_gridpoints - 1];
+        j = (int)(std::lower_bound(z_coord.begin(), z_coord.begin() + n_gridpoints, z_target) - z_coord.begin());
+    }
     j = std::max(1, std::min(j, last_active_j - 6));
     while (j > 1 && !active_points[j])
         j--;
@@ -2091,7 +2201,7 @@ double Spacetime::slice_charge(BSSNSlice* slice_ptr)
         if (!active_points[j]) //perform no computations on inactive points
             continue;
 
-    double z = (j + grid_offset) * dr;
+    double z = zpos(j);
 
     const double& chi = slice_ptr->states2[j].bssn.chi;
     const double& phi_re = slice_ptr->states2[j].csf.phi_re;
@@ -2116,7 +2226,7 @@ void Spacetime::ms_split_integrand(BSSNSlice* slice_ptr, int j, double& f_phi, d
     f_phi = 0.;
     f_psi = 0.;
     const double n = D - 2.;
-    const double z = (j + grid_offset) * (slice_ptr->R / ((double)slice_ptr->states2.size() - 1.0));
+    const double z = nonuniform_grid ? z_coord[j] : (j + grid_offset) * (slice_ptr->R / ((double)slice_ptr->states2.size() - 1.0));
     if (z <= 0.)
         return; // R^n = 0 at a vertex-centred origin
 
@@ -2180,7 +2290,7 @@ void Spacetime::compute_scalar_energies(BSSNSlice* slice_ptr)
         if (!active_points[j])
             continue;
 
-        const double z = (j + offset) * dr_local;
+        const double z = nonuniform_grid ? z_coord[j] : (j + offset) * dr_local;
         const BSSNState& bssn = slice_ptr->states2[j].bssn;
         const double chi = std::max(min_chi, bssn.chi);
 
@@ -2309,7 +2419,7 @@ void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
         if (!active_points[j]) //perform no computations on inactive points
             continue;
 
-    double z = (j + grid_offset) * dr;
+    double z = zpos(j);
 
     //shorthand versions of the BSSN vars on desired slice for convenience
     double chi = slice_ptr->states2[j].bssn.chi;
@@ -2339,6 +2449,8 @@ void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
 
         double start_val = (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.);
         double end_val = R * (only_BS_violation ? (r_99 / R) : 0.9);
+        if (nonuniform_grid && !only_BS_violation) //R is the computational extent: use the physical outer radius
+            end_val = 0.9 * z_coord[n_gridpoints - 1];
 
         //add contribution to L2 norms of Ham/ Mom constraints; z^2 factor for violation on sphere. Ad hoc cutoff radiui to avoid
         //violation being dominated by non-propagating boundary noise/ BH center spike.
@@ -2403,7 +2515,7 @@ void Spacetime:: write_current_slice(std::string file_name)
     {
         if (!active_points[j]) continue;
         const double* p = &full[j * NCOL];
-        data_file << std::setprecision(16) << (j + grid_offset) * dr
+        data_file << std::setprecision(16) << zpos(j)
                   << "   " << p[0]  << "    " << p[1]  << "    " << p[2]  << "    " << p[3]
                   << "   " << p[4]  << "    " << p[5]  << "    " << p[6]
                   << "    " << p[7] << "    " << p[8]  << "   " << p[9]  << "    " << p[10]
@@ -2478,7 +2590,7 @@ void Spacetime:: write_diagnostics(std::string file_name)
     {
         if (!active_points[j]) continue;
         const double* p = &full[j * NCOL];
-        const double z = (j + grid_offset) * dr_local;
+        const double z = nonuniform_grid ? z_coord[j] : (j + grid_offset) * dr_local;
         data_file << std::setprecision(10) << z
                   << "   " << p[0] << "    " << p[1] << "    " << p[2]
                   << "    " << p[3] << "    " << p[4] << "    " << p[5]
@@ -2558,6 +2670,13 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "KO_outer_cutoff = ", KO_outer_cutoff, quiet);
         fill_parameter(current_line, "KO_chi_outer_frac = ", KO_chi_outer_frac, quiet);
         fill_parameter(current_line, "constraints_from_metric = ", constraints_from_metric, quiet);
+        fill_parameter(current_line, "nonuniform_grid = ", nonuniform_grid, quiet);
+        fill_parameter(current_line, "ricci_track_steps = ", ricci_track_steps, quiet);
+        fill_parameter(current_line, "cfl_dt = ", cfl_dt, quiet);
+        fill_parameter(current_line, "cfl_dt_max_factor = ", cfl_dt_max_factor, quiet);
+        fill_parameter(current_line, "ricci_min_time = ", ricci_min_time, quiet);
+        fill_parameter(current_line, "grid_delta = ", grid_delta, quiet);
+        fill_parameter(current_line, "grid_beta = ", grid_beta, quiet);
         fill_parameter(current_line, "k1_theta_inner_factor = ", k1_theta_inner_factor, quiet);
         fill_parameter(current_line, "inner_damp_frac = ", inner_damp_frac, quiet);
         fill_parameter(current_line, "shift_taper_frac = ", shift_taper_frac, quiet);
@@ -2750,9 +2869,9 @@ void Spacetime::compute_dtK(int time_index)
         if (!active_points[j]) //inactive points are never updated
             continue;
 
-        double z = (j + 0.5) * dr;
+        double z = nonuniform_grid ? z_coord[j] : (j + 0.5) * dr;
 
-        if (z < R * (only_BS_violation ? (r_99 / R) : 0.9))
+        if (z < (nonuniform_grid && !only_BS_violation ? 0.9 * z_coord[n_gridpoints - 1] : R * (only_BS_violation ? (r_99 / R) : 0.9)))
         {
             double local_dtK =  (slice_current.states2[j].bssn.K - slice_last.states2[j].bssn.K ) / dt;
             dtK_local += quad_weights[j] * local_dtK * local_dtK * z * z   * pow(slice_current.states2[j].bssn.chi, -1.5);
@@ -3053,13 +3172,41 @@ void Spacetime::fill_taper_weights()
 {
     shift_taper_w.assign(n_gridpoints, 1.);
     chi_ko_w.assign(n_gridpoints, 1.);
-    const double z_out = (n_gridpoints - 1 + grid_offset) * dr;
+    const double z_out = zpos(n_gridpoints - 1);
     for (int j = 0; j < n_gridpoints; j++)
     {
-        const double zj = (j + grid_offset) * dr;
+        const double zj = zpos(j);
         shift_taper_w[j] = 0.5 * (1. - tanh((zj - shift_taper_frac * z_out) / (0.04 * z_out)));
         chi_ko_w[j] = 0.5 * (1. - tanh((zj - KO_chi_outer_frac * z_out) / (0.05 * z_out)));
     }
+}
+
+//Time step from the local characteristic speeds (cfl_dt): dt = C min_j dz_j v_ref / v_j, with v_j = sqrt(chi / h_zz)
+//max(alpha, sqrt(f alpha)) + |beta| the larger of the light and 1+log gauge speeds (f = one_log_fac) and v_ref the same
+//speed on flat space, so that dt = C dz_min initially as for the fixed step. Where the lapse collapses the step grows;
+//it is capped so that the (lapse-independent) Kreiss-Oliger term stays well inside the RK4 stability region.
+double Spacetime::cfl_time_step(const BSSNSlice& sl)
+{
+    const double v_ref = std::max(1., sqrt(one_log_fac));
+    double dt_min = std::numeric_limits<double>::max(), dz_min = std::numeric_limits<double>::max();
+    const int j_hi = std::min(owned_end(), n_gridpoints - 1);
+    for (int j = std::max(owned_begin(), 0); j < j_hi; j++)
+    {
+        if (!active_points[j]) continue;
+        const BSSNState& b = sl.states2[j].bssn;
+        const double dz = nonuniform_grid ? z_coord[j + 1] - z_coord[j] : dr;
+        const double alpha = std::max(b.alpha, 0.);
+        const double v = sqrt(std::max(b.chi, min_chi) / b.h_zz) * std::max(alpha, sqrt(one_log_fac * alpha)) + fabs(b.beta);
+        dz_min = std::min(dz_min, dz);
+        if (v > 0.) dt_min = std::min(dt_min, dz * v_ref / v);
+    }
+    dt_min = -bss_mpi::max(-dt_min);
+    dz_min = -bss_mpi::max(-dz_min);
+    double dt_new = courant_factor * dt_min;
+    if (damping_factor > 0.)
+        dt_new = std::min(dt_new, 2. * dz_min / damping_factor);
+    dt_new = std::min(dt_new, cfl_dt_max_factor * courant_factor * dz_min);
+    return dt_new;
 }
 
 //Fills W at the zone points of (coarse) level L with the cubic Hermite interpolant of that level's step in time
@@ -3212,6 +3359,72 @@ void Spacetime::bo_advance_level(int L, double t_L, double dt_L, BSSNSlice& W)
 
 //radial quadrature weights for integrals over the slice (masses, charges, energies, constraint norms). With mesh
 //refinement only every 2^(level-1)-th point is active, so each active point j is weighted by half the distance
+//---------------------------------------------------------------------------------------------------------------------
+// Non-uniform radial grid. The computational coordinate x is uniform (x_j = (j + grid_offset) dr) and is mapped to the
+// physical radius by dz/dx = g(x) = 1 / (1 + exp(grid_beta x^2 + grid_delta)), z(0) = 0. arXiv:2206.01389 (Eq. 42) writes
+// the exponent with the physical r; taken literally with their parameters (delta = 5, beta = -1, dx = 0.005, 2500 points)
+// that domain would end at r ~ 0.08, so the exponent is taken in x here (domain ~ x_max - 2), which reproduces the stated
+// behaviour: spacing ~ dx / (1 + e^delta) near the origin, dz/dx -> 1 far out. g is even in x, so z(x) is odd and the
+// usual parity reflections across the origin still hold in x.
+//---------------------------------------------------------------------------------------------------------------------
+double Spacetime::grid_map_g(double x) const
+{
+    return 1. / (1. + exp(grid_beta * x * x + grid_delta));
+}
+
+//8-point Gauss-Legendre integral of g over [a, b]; g is smooth on the scale of dr, so this is exact to round-off
+double Spacetime::gl_integral(double a, double b) const
+{
+    static const double gl_x[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290, -0.1834346424956498,
+                                    0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
+    static const double gl_w[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873, 0.3626837833783620,
+                                   0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    const double half = 0.5 * (b - a), mid = 0.5 * (b + a);
+    double sum = 0.;
+    for (int q = 0; q < 8; q++)
+        sum += gl_w[q] * grid_map_g(mid + half * gl_x[q]);
+    return half * sum;
+}
+
+//z(x) at an arbitrary x: from the nearest node a <= x (or from 0)
+double Spacetime::grid_map_r(double x) const
+{
+    double a = 0., za = 0.;
+    int k = (int)floor(x / dr - grid_offset);
+    k = std::min(k, (int)z_coord.size() - 1);
+    if (k >= 0) { a = (k + grid_offset) * dr; za = z_coord[k]; }
+    return za + gl_integral(a, x);
+}
+
+void Spacetime::fill_grid_map()
+{
+    z_coord.clear(); inv_zx_coord.clear(); zxx_over_zx_coord.clear(); zx_coord.clear();
+    BSSNSlice::map_z = nullptr;
+    BSSNSlice::map_inv_zx = nullptr;
+    BSSNSlice::map_zxx_over_zx = nullptr;
+    if (!nonuniform_grid)
+        return;
+
+    const int N = n_gridpoints;
+    z_coord.resize(N); inv_zx_coord.resize(N); zxx_over_zx_coord.resize(N); zx_coord.resize(N);
+    for (int j = 0; j < N; j++)
+    {
+        const double x = (j + grid_offset) * dr;
+        //z_j = z_{j-1} + int_{x_{j-1}}^{x_j} g dx (from 0 for j = 0): grid_map_r integrates from the nearest filled node
+        const double a = (j == 0) ? 0. : (j - 1 + grid_offset) * dr;
+        const double za = (j == 0) ? 0. : z_coord[j - 1];
+        z_coord[j] = za + gl_integral(a, x);
+        const double g = grid_map_g(x);
+        const double dg = -2. * grid_beta * x * g * (1. - g); //d g / dx
+        zx_coord[j] = g;
+        inv_zx_coord[j] = 1. / g;
+        zxx_over_zx_coord[j] = dg / g;
+    }
+    BSSNSlice::map_z = &z_coord;
+    BSSNSlice::map_inv_zx = &inv_zx_coord;
+    BSSNSlice::map_zxx_over_zx = &zxx_over_zx_coord;
+}
+
 //between its active neighbours, dr * (j_next - j_prev) / 2 (the origin is mirrored, j_prev = -1, and the last active
 //point uses its inner spacing). Inactive points get weight 0. On a uniform grid every weight is exactly dr.
 void Spacetime::fill_quad_weights()
@@ -3234,7 +3447,10 @@ void Spacetime::fill_quad_weights()
         if (next >= n_gridpoints) //last active point
             next = j + (j - prev);
 
-        quad_weights[j] = 0.5 * (next - prev) * dr;
+        if (nonuniform_grid) //integrate in x: dz = (dz/dx) dx, which keeps the uniform rule's high accuracy for smooth integrands
+            quad_weights[j] = 0.5 * (next - prev) * dr * zx_coord[j];
+        else
+            quad_weights[j] = 0.5 * (next - prev) * dr;
     }
 }
 
@@ -3248,7 +3464,7 @@ void Spacetime::add_spacetime_pert(double a, double k, double center)
     for (int j = 0; j < n_gridpoints; j++)
     {
         double phase = std::arg( std::complex<double>(s.states2[j].csf.phi_re, s.states2[j].csf.phi_im));
-        double r = j * dr;
+        double r = nonuniform_grid ? z_coord[j] : j * dr;
 
         s.states2[j].csf.phi_re += cos(phase) * a * exp ( -pow (r - center, 2.) / k2);
         s.states2[j].csf.phi_im += sin(phase) * a * exp ( -pow (r - center, 2.) / k2);
@@ -3274,7 +3490,7 @@ void Spacetime::add_real_gaussian(BSSNSlice& slice)
 
     for (int j = 0; j < N; ++j)
     {
-        const double z = (j + offset) * dr_local;
+        const double z = nonuniform_grid ? z_coord[j] : (j + offset) * dr_local;
         const double dz = z - real_center;
         const double gauss = real_amp * exp(-0.5 * dz * dz * inv_sigma2);
 
@@ -3414,6 +3630,39 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
 
     dr = R / (n_gridpoints - 1.0);
     dt = courant_factor * dr;
+
+    //non-uniform grid: physical radius and Jacobians per index (on the untrimmed grid; trimming below only drops outer
+    //points and keeps dr, so the arrays stay valid). Must be in place before read_BS_data / the constraint solver.
+    if (nonuniform_grid)
+    {
+        if (!refinement_points.empty() || adaptive_timestep)
+        {
+            if (mpi_rank == 0)
+                cerr << "ERROR: nonuniform_grid cannot be combined with refinement_points or adaptive_timestep" << endl;
+            bss_mpi::abort_all(1);
+        }
+        if (grid_beta >= 0.)
+        {
+            if (mpi_rank == 0)
+                cerr << "ERROR: nonuniform_grid needs grid_beta < 0 so that dz/dx -> 1 at large radius" << endl;
+            bss_mpi::abort_all(1);
+        }
+        grid_offset = 0.5 * (double)cell_centered;
+        BSSNSlice::origin_mirror_shift = cell_centered ? 1 : 0;
+        fill_grid_map();
+        //time step from the smallest physical spacing (at the origin)
+        double dz_min = z_coord[1] - z_coord[0];
+        for (int j = 1; j < n_gridpoints; j++)
+            dz_min = std::min(dz_min, z_coord[j] - z_coord[j - 1]);
+        dt = courant_factor * dz_min;
+        if (!run_quietly && mpi_rank == 0)
+            cout << "Non-uniform grid: dz/dx = 1/(1 + exp(" << grid_beta << " x^2 + " << grid_delta << ")), dx = " << dr
+                 << ", dz in [" << dz_min << ", " << z_coord[n_gridpoints - 1] - z_coord[n_gridpoints - 2] << "], z_max = "
+                 << z_coord[n_gridpoints - 1] << ", dt = " << dt << endl;
+    }
+    else
+        fill_grid_map(); //clears any map left over from a previous initialize()
+
     int num_timesteps = ceil(stop_time / dt);
 
     slices.resize(std::min(num_timesteps + 1, max_stored_slices));
@@ -3439,6 +3688,16 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
 
     if (!run_quietly)
         cout << "Read BS data" << endl;
+
+    //no boson star (A_central = 0) with a real scalar field and the constraint solver: put the Gaussian on the evolution
+    //grid analytically (it is a function of the isotropic radius here), then the solver below makes the slice consistent
+    if (boson_star.A_central == 0. && add_real_field && isotropic && run_spacetime_solver && start_time == 0)
+    {
+        real_amp = boson_star.real_amp; //the BosonStar copy carries the (possibly tuned) amplitude
+        real_sigma = boson_star.real_sigma;
+        real_center = boson_star.real_center;
+        add_real_gaussian(slices[0]);
+    }
 
     // Optionally add a real scalar field Gaussian before evolution
     //if (add_real_field && start_time == 0)
@@ -3473,6 +3732,20 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
     //the grid has been trimmed, so make the refinement layout consistent with its final size
     finalize_refinement();
 
+    //the outer-boundary conditions (Sommerfeld / constraint-preserving) use one-sided stencils in the physical spacing,
+    //so the map must have reached dz/dx = 1 there
+    if (nonuniform_grid)
+    {
+        for (int j = n_gridpoints - 12; j < n_gridpoints; j++)
+            if (fabs(zx_coord[j] - 1.) > 1e-10 || fabs(zxx_over_zx_coord[j]) > 1e-10)
+            {
+                if (mpi_rank == 0)
+                    cerr << "ERROR: nonuniform_grid: the grid is not uniform near the outer boundary (dz/dx - 1 = "
+                         << zx_coord[j] - 1. << " at z = " << z_coord[j] << "); increase R or make grid_beta more negative" << endl;
+                bss_mpi::abort_all(1);
+            }
+    }
+
     // MPI domain decomposition is computed now, once the grid size is final
     // (initialize() has already trimmed n_gridpoints twice above).
     init_domain_decomposition();
@@ -3492,6 +3765,17 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
 
     compute_auxiliary_quantities(current_slice_ptr);
     rho0_init = make_tangherlini ? 1. : rho[0];
+    //no boson star: the central density of a real-field pulse vanishes like z^2 at the first gridpoint, so normalise the
+    //constraint norms by the peak initial density instead
+    if (boson_star.A_central == 0. && !make_tangherlini)
+    {
+        double rho_max = 0.;
+        for (int j = owned_begin(); j < owned_end(); j++)
+            rho_max = std::max(rho_max, fabs(rho[j]));
+        rho0_init = bss_mpi::max(rho_max);
+        if (rho0_init == 0.)
+            rho0_init = 1.;
+    }
     compute_diagnostics(current_slice_ptr);
     dtK_L2 = 0;
 
@@ -3516,6 +3800,13 @@ void Spacetime::evolve()
 {
     dr = R / (n_gridpoints - 1.0);
     dt = courant_factor * dr;
+    if (nonuniform_grid) //smallest physical spacing
+    {
+        double dz_min = z_coord[1] - z_coord[0];
+        for (int j = 1; j < n_gridpoints; j++)
+            dz_min = std::min(dz_min, z_coord[j] - z_coord[j - 1]);
+        dt = courant_factor * dz_min;
+    }
     if (critical_study) ricci_4_ctr_max = 0.0;
 
     //Berger-Oliger subcycling: the loop below then advances by the coarsest level's step and every level L takes
@@ -3543,6 +3834,16 @@ void Spacetime::evolve()
     // (using ghost data at the owned edges) and MPI_Allgathers into a full array.
 
     int num_timesteps = ceil(stop_time / dt);
+    if (cfl_dt) //variable step: loop until stop_time is reached
+    {
+        if (use_bo)
+        {
+            if (mpi_rank == 0) cerr << "ERROR: cfl_dt cannot be combined with adaptive_timestep (Berger-Oliger)" << endl;
+            bss_mpi::abort_all(1);
+        }
+        num_timesteps = std::numeric_limits<int>::max();
+    }
+    double t_run = start_time; //running time when cfl_dt is on
     int last_checkpoint_time = 0;
     int last_dump_time = 0;
     double super_detect_time = -1.0; //time at which supercriticality was first detected; -1 means not yet detected
@@ -3594,6 +3895,14 @@ void Spacetime::evolve()
     {
         ++steps_executed;
         double t = start_time + time_step * dt;
+        if (cfl_dt)
+        {
+            if (t_run >= stop_time - 1e-12 * stop_time)
+                break;
+            const int n_cur = (time_step > max_stored_slices - 2) ? (max_stored_slices - 2) : time_step;
+            dt = std::min(cfl_time_step(slices[n_cur]), stop_time - t_run);
+            t = t_run;
+        }
 
         const int skipped_levels = 0; //(the former frozen-RHS level skipping is superseded by the Berger-Oliger path below)
 
@@ -3645,7 +3954,7 @@ void Spacetime::evolve()
 
         double ricci_4 = (critical_study ? ricci_4_grid_max : 0.0);
 
-        if (critical_study && ricci_4 > ricci_4_ctr_max && t > 10)
+        if (critical_study && ricci_4 > ricci_4_ctr_max && t > ricci_min_time)
             ricci_4_ctr_max = ricci_4;
 
         if (time_step % write_CN_interval == 0) //write time-dependent diagnostics to constraint_norms.dat
@@ -3656,7 +3965,7 @@ void Spacetime::evolve()
             const double ms_mass_now = slice_ms_mass(current_slice_ptr, ms_radius_frac); // collective
             if (mpi_rank == 0)
             {
-                constraints_file << std::setprecision (10) << start_time + dt * time_step << "   " << Ham_L2
+                constraints_file << std::setprecision (10) << (cfl_dt ? t : start_time + dt * time_step) << "   " << Ham_L2
                 << "   " << Mom_L2 <<  "   " << chi_central << "   "
                 << A_ctr << "   "  << ah_radius << "   " <<  M << "   "  << charge_now
                 << "   " << dtK_L2 << "   " << omega_approx << "   " << alpha_central <<
@@ -3696,6 +4005,17 @@ void Spacetime::evolve()
         else
         {
         s1 = slice_rhs(current_slice_ptr, skipped_levels);
+
+        //optionally track the grid maximum of the matter 4-Ricci scalar every ricci_track_steps steps (the matter arrays
+        //now hold slices[n]); otherwise it is only refreshed when Diagnostics.dat is written
+        if (critical_study && ricci_track_steps > 0 && time_step % ricci_track_steps == 0)
+        {
+            double r4_local = 0.;
+            for (int j = std::max(owned_begin(), 0); j < std::min(owned_end(), n_gridpoints - 2); j++)
+                if (active_points[j]) r4_local = std::max(r4_local, ricci_4_matter(j));
+            ricci_4_grid_max = bss_mpi::max(r4_local);
+        }
+
         slice_axpy(t1, slices[n], 0.5 * dt, s1);
         fill_inactive_points(t1);
         exchange_ghosts(t1);
@@ -3781,6 +4101,9 @@ void Spacetime::evolve()
         //cycles slice array back by one so that last entry can be overwritten
         if (time_step >= max_stored_slices - 2)
             rotate(slices.begin(), slices.begin() + 1, slices.end());
+
+        if (cfl_dt)
+            t_run += dt;
 
         if ((time_step + 1) % 10 == 0 && !run_quietly && mpi_rank == 0)
             cout << "Time step " << time_step + 1 << " complete! t = " << t << endl;
@@ -4023,7 +4346,7 @@ double Spacetime::ah_indicator_at(const BSSNSlice* slice_ptr, int j)
 {
     // Access BSSN variables to avoid unused-variable warnings and as a cue for future implementation.
     const BSSNState& s = slice_ptr->states2[j].bssn;
-    double z = (j + grid_offset) * dr;
+    double z = zpos(j);
     if (z == 0.0)
         z = 1e-12; // avoid division by zero at origin
 
@@ -4068,7 +4391,7 @@ double Spacetime::apparent_horizon_search(const BSSNSlice* slice_ptr)
     double outermost_r = -1.0;
 
     double f_prev = f_at(0);
-    double r_prev = (0 + offset) * dr_local;
+    double r_prev = nonuniform_grid ? z_coord[0] : (0 + offset) * dr_local;
 
     //only active points carry evolved data, so look for sign changes between consecutive active points
     for (int j = 1; j < N; ++j)
@@ -4077,7 +4400,7 @@ double Spacetime::apparent_horizon_search(const BSSNSlice* slice_ptr)
             continue;
 
         double f_curr = f_at(j);
-        double r_curr = (j + offset) * dr_local;
+        double r_curr = nonuniform_grid ? z_coord[j] : (j + offset) * dr_local;
 
         // Exact zero at a node counts as a root
         if (f_curr == 0.0)
