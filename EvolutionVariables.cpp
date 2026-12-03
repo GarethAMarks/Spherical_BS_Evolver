@@ -818,6 +818,8 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
     // of the initial data); E^z ~ Q / r^2, so p = D - 2 keeps a static Coulomb field (and hence the total charge) exactly.
     if (charged)
         N.em = (EMF){p_matter, D - 2., p_matter};
+    if (charged)
+        asymp_state.em.Phi_e = Phi_e_inf; // 0 in the Phi(inf) = 0 gauge of star data
 
     //outermost 5 active gridpoints
     State& s1 = slice_ptr->states2[last_active_j - 4 * res_fac];
@@ -2024,6 +2026,8 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         double gamma_eff = gamma_fac;
         if (constraint_preserving_BCs && shift_taper_frac > 0.)
             gamma_eff *= shift_taper_w[j];
+        if (shift_zmax > 0.)
+            gamma_eff *= 0.5 * (1. - tanh((z - shift_zmax) / (0.05 * shift_zmax)));
         //optional shift-independent damping of the Gamma^z constraint G = Gamma^z - Gamma^z(h) (the sigma_BSSN term vanishes for beta = 0)
         if (gamma_damp > 0. && (gamma_damp_zmax <= 0. || z < gamma_damp_zmax))
             rhs.states2[j].bssn.c_chris_Z -= gamma_damp * (c_chris_Z - inv_hzz * chris_Zzz[j] - n * inv_hww * chris_Zww[j])
@@ -2591,7 +2595,7 @@ void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
             Gauss[j] = chsf_model.gauss(slice_ptr->states2[j].csf, maxwell_divergence(v_E_z, j));
         }
 
-        double start_val = (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.);
+        double start_val = std::max(cn_zmin, (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.));
         double end_val = R * (only_BS_violation ? (r_99 / R) : 0.9);
 
         //add contribution to L2 norms of Ham/ Mom constraints; z^2 factor for violation on sphere. Ad hoc cutoff radiui to avoid
@@ -2842,6 +2846,8 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "KO_zmax = ", KO_zmax, quiet);
         fill_parameter(current_line, "KO_vars = ", KO_vars, quiet);
         fill_parameter(current_line, "k1_zmax = ", k1_zmax, quiet);
+        fill_parameter(current_line, "shift_zmax = ", shift_zmax, quiet);
+        fill_parameter(current_line, "cn_zmin = ", cn_zmin, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
         fill_parameter(current_line, "gamma_damp_zmax = ", gamma_damp_zmax, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);
@@ -3591,6 +3597,7 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
     BS_perturbed = boson_star.perturb;
     charged = boson_star.charged;
     q_charge = boson_star.q_charge;
+    Phi_e_inf = boson_star.Phi_e_inf;
     chsf_model.q = q_charge;
 
     if (!skip_read)
@@ -3785,6 +3792,18 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         double rho_e_c = owns_origin() ? std::abs(chsf_model.charge_density(slices[0].states2[0].csf)) : 0.;
         bss_mpi::bcast_doubles(&rho_e_c, 1);
         rho_e0_init = (rho_e_c > 0.) ? rho_e_c : 1.;
+    }
+    if (cn_zmin > 0.) // black-hole slice: normalise by the maxima outside the excluded interior
+    {
+        double rmax_loc = 0., remax_loc = 0.;
+        for (int j = owned_begin(); j < owned_end(); j++)
+        {
+            if ((j + grid_offset) * dr < cn_zmin || (j < (int)active_points.size() && !active_points[j])) continue;
+            rmax_loc = std::max(rmax_loc, std::abs(rho[j]));
+            if (charged) remax_loc = std::max(remax_loc, std::abs(chsf_model.charge_density(slices[0].states2[j].csf)));
+        }
+        rho0_init = bss_mpi::max(rmax_loc);
+        if (charged) rho_e0_init = std::max(bss_mpi::max(remax_loc), 1e-300);
     }
     compute_diagnostics(current_slice_ptr);
     dtK_L2 = 0;

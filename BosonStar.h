@@ -137,6 +137,7 @@ class BosonStar
         // on the uniform BS grid of n_gridpoints points over [0, R].
         bool charged = false;
         double q_charge = 0.;     // gauge coupling q
+        double Phi_e_inf = 0.;    // asymptotic Phi_e (header Phi_inf; hairy-BH data in the A_t(r_H) = 0 gauge)
         double Q_charge = 0.;     // total electric charge of the star (from the solver)
         std::vector<double> E_array, Phi_e_array, Omega_array;
         void read_charged_data(std::string filename = "charged_BSdata.dat");

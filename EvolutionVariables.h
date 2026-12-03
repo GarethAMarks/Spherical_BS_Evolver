@@ -248,6 +248,9 @@ class Spacetime
         double k1_zmax = -1.; //CCZ4: if > 0, kappa1 damping acts only at z < k1_zmax (tanh taper)
         int KO_vars = 0; //0: KO on all non-Maxwell variables; 1: BSSN variables only; 2: conformal-traceless sector only
         double KO_zmax = -1.; //if > 0, the non-Maxwell KO dissipation acts only at z < KO_zmax (tanh taper)
+        double shift_zmax = -1.; //if > 0, the Gamma-driver coupling is tapered to zero beyond z = shift_zmax (tanh, width 0.05 shift_zmax): a shift local to a black hole
+        double cn_zmin = 0.; //constraint norms exclude z < cn_zmin (e.g. the stuffed interior of a hairy-BH slice), and rho0_init / rho_e0_init are then maxima over z >= cn_zmin
+        double Phi_e_inf = 0.; //asymptotic value of Phi_e in its Sommerfeld condition (nonzero in the A_t(r_H) = 0 gauge of hairy-BH data; read from the data file)
         double gamma_damp_zmax = -1.; //if > 0, gamma_damp acts only at z < gamma_damp_zmax (tapered from 0.8 gamma_damp_zmax)
         double gamma_damp = 0.; //rate of the shift-independent damping term -gamma_damp (Gamma^z - Gamma^z(h))
         bool shift_gamma_subtract = 0; //if 1, the Gamma-driver drives Gamma^z towards its initial value instead of 0 (no drift to isotropic-like gauge)

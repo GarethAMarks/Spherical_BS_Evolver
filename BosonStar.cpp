@@ -1362,6 +1362,7 @@ void BosonStar::read_charged_data(std::string filename)
                 else if (key == "omega") omega = val;
                 else if (key == "M") M = val;
                 else if (key == "Q") Q_charge = val;
+                else if (key == "Phi_inf") Phi_e_inf = val;
                 else if (key == "N") N_file = val;
                 else if (key == "r_99" && r99_file < 0.) r99_file = val;
                 else if (key == "r_norm") r99_file = val;
