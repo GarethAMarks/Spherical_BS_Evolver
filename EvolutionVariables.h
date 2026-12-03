@@ -250,6 +250,7 @@ class Spacetime
         double KO_zmax = -1.; //if > 0, the non-Maxwell KO dissipation acts only at z < KO_zmax (tanh taper)
         double shift_zmax = -1.; //if > 0, the Gamma-driver coupling is tapered to zero beyond z = shift_zmax (tanh, width 0.05 shift_zmax): a shift local to a black hole
         double cn_zmin = 0.; //constraint norms exclude z < cn_zmin (e.g. the stuffed interior of a hairy-BH slice), and rho0_init / rho_e0_init are then maxima over z >= cn_zmin
+        double freeze_z = -1.; //if > 0, every evolution rhs is multiplied by 0.5 (1 + tanh((z - freeze_z) / (0.1 freeze_z))): a frozen (effectively excised) black-hole interior inside the throat
         double lapse_freeze_z = -1.; //if > 0, the slicing condition is switched off at z < lapse_freeze_z (rhs of alpha times 0.5 (1 + tanh((z - lapse_freeze_z) / (0.1 lapse_freeze_z)))): freezes the lapse in a black-hole slice's stuffed interior
         double cn_ah_fac = 0.; //if > 0 and an AH exists, constraint norms also exclude z < cn_ah_fac * (AH coordinate radius)
         double Phi_e_inf = 0.; //asymptotic value of Phi_e in its Sommerfeld condition (nonzero in the A_t(r_H) = 0 gauge of hairy-BH data; read from the data file)

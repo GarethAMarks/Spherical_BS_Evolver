@@ -2140,6 +2140,15 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         // last point) the truncated operator is not dissipative and drives a slow global Theta / K mode in CCZ4.
         if ((damping_factor != 0. || (charged && em_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
             apply_damping_at_point(j, slice_ptr, rhs.states2, rhs.theta);
+
+        // frozen black-hole interior: no evolution at z < freeze_z (smoothly switched on outside it)
+        if (freeze_z > 0.)
+        {
+            const double zf = (j + grid_offset) * dr;
+            const double w = 0.5 * (1. + tanh((zf - freeze_z) / (0.1 * freeze_z)));
+            rhs.states2[j] = w * rhs.states2[j];
+            if (use_CCZ4) rhs.theta[j] *= w;
+        }
     }
 
     //apply Sommerfeld boundary conditions at outer boundary
@@ -2853,6 +2862,7 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "cn_zmin = ", cn_zmin, quiet);
         fill_parameter(current_line, "cn_ah_fac = ", cn_ah_fac, quiet);
         fill_parameter(current_line, "lapse_freeze_z = ", lapse_freeze_z, quiet);
+        fill_parameter(current_line, "freeze_z = ", freeze_z, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
         fill_parameter(current_line, "gamma_damp_zmax = ", gamma_damp_zmax, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);
