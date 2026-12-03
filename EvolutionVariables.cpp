@@ -2381,9 +2381,15 @@ double Spacetime::get_ah_mass() const
 
     const double dr_local = R / ((double)n_gridpoints - 1.0);
     const double frac_idx = ah_radius / dr_local - grid_offset;
-    const int j0 = std::max(0, std::min((int)std::floor(frac_idx), n_gridpoints - 2));
+    int j0 = std::max(0, std::min((int)std::floor(frac_idx), n_gridpoints - 2));
+    double lam = frac_idx - j0;
+    if (nonuniform_grid) //ah_radius is a physical radius: locate it in z_coord
+    {
+        j0 = (int)(std::upper_bound(z_coord.begin(), z_coord.begin() + n_gridpoints, ah_radius) - z_coord.begin()) - 1;
+        j0 = std::max(0, std::min(j0, n_gridpoints - 2));
+        lam = (ah_radius - z_coord[j0]) / (z_coord[j0 + 1] - z_coord[j0]);
+    }
     const int j1 = j0 + 1;
-    const double lam = frac_idx - j0;
 
     // MPI: only the rank owning j0 has valid state at j0. j1 is either
     // also owned (j0 not at owned_end - 1) or in that rank's right ghost slot
@@ -3206,6 +3212,10 @@ double Spacetime::cfl_time_step(const BSSNSlice& sl)
     if (damping_factor > 0.)
         dt_new = std::min(dt_new, 2. * dz_min / damping_factor);
     dt_new = std::min(dt_new, cfl_dt_max_factor * courant_factor * dz_min);
+    //with a Gamma-driver the shift modes keep their speed when the lapse collapses, and the regularised origin terms of
+    //the shift equations limit the stable step: never exceed the fixed step there (so cfl_dt gains nothing with a shift)
+    if (evolve_shift)
+        dt_new = std::min(dt_new, courant_factor * dz_min);
     return dt_new;
 }
 
