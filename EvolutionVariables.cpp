@@ -1055,7 +1055,7 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
             phi_interp = s_phi_iso(z);
             states2[j].csf.phi_re = A_interp;
             states2[j].csf.phi_im = 0.;
-            states2[j].bssn.alpha = exp(phi_interp);
+            states2[j].bssn.alpha = boson_star.lapse_linear ? phi_interp : exp(phi_interp);
             states2[j].bssn.beta = 0.;
         }
         else
@@ -1064,7 +1064,7 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
             phi_interp = s_phi(z);
             states2[j].csf.phi_re = A_interp;
             states2[j].csf.phi_im = 0.;
-            states2[j].bssn.alpha = exp(phi_interp);
+            states2[j].bssn.alpha = boson_star.lapse_linear ? phi_interp : exp(phi_interp);
             states2[j].bssn.beta = 0.;
         }
 
@@ -2022,7 +2022,10 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
     
         //Gauge variable update using moving puncture evolution, unless evolve_shift is off in which case do not update beta
         double f = (shock_gauge) ? (1. + shock_fac / (alpha * alpha) ): (one_log_fac/ alpha); //bona-masso f
-        rhs.states2[j].bssn.alpha = beta * d_z_alpha - f * (alpha * alpha) * K;
+        (void)f; // f alpha^2 written out so that alpha = 0 (a Killing lapse through a throat) gives no 0 * inf
+        rhs.states2[j].bssn.alpha = beta * d_z_alpha - ((shock_gauge) ? (alpha * alpha + shock_fac) : (one_log_fac * alpha)) * K;
+        if (lapse_freeze_z > 0.)
+            rhs.states2[j].bssn.alpha *= 0.5 * (1. + tanh((z - lapse_freeze_z) / (0.1 * lapse_freeze_z)));
         double gamma_eff = gamma_fac;
         if (constraint_preserving_BCs && shift_taper_frac > 0.)
             gamma_eff *= shift_taper_w[j];
@@ -2595,7 +2598,7 @@ void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
             Gauss[j] = chsf_model.gauss(slice_ptr->states2[j].csf, maxwell_divergence(v_E_z, j));
         }
 
-        double start_val = std::max(cn_zmin, (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.));
+        double start_val = std::max(std::max(cn_zmin, (cn_ah_fac > 0. && ah_radius > 0.) ? cn_ah_fac * ah_radius : 0.), (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.));
         double end_val = R * (only_BS_violation ? (r_99 / R) : 0.9);
 
         //add contribution to L2 norms of Ham/ Mom constraints; z^2 factor for violation on sphere. Ad hoc cutoff radiui to avoid
@@ -2848,6 +2851,8 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "k1_zmax = ", k1_zmax, quiet);
         fill_parameter(current_line, "shift_zmax = ", shift_zmax, quiet);
         fill_parameter(current_line, "cn_zmin = ", cn_zmin, quiet);
+        fill_parameter(current_line, "cn_ah_fac = ", cn_ah_fac, quiet);
+        fill_parameter(current_line, "lapse_freeze_z = ", lapse_freeze_z, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
         fill_parameter(current_line, "gamma_damp_zmax = ", gamma_damp_zmax, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);

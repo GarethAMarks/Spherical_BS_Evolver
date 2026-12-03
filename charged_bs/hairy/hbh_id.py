@@ -23,7 +23,7 @@ def smoothstep(x):
     x = np.clip(x, 0., 1.)
     return x**3 * (10 - 15 * x + 6 * x**2)
 
-def build(sol, z_nodes, f_m=0.5, eps0=None, s_eps=None, rsf=None, rtol=1e-12, max_step=2e-3):
+def build(sol, z_nodes, f_m=0.5, eps0=None, s_eps=None, rsf=None, rtol=1e-12, max_step=2e-3, killing=False):
     Y, rr = sol['Y'], sol['r']; s0, q = sol['s0'], sol['qh'] * sol['s0']; v = s0 / np.sqrt(2)
     o = sol['o']; rH = rr[0]
     A_sol = v * Y[:, 0]
@@ -126,6 +126,10 @@ def build(sol, z_nodes, f_m=0.5, eps0=None, s_eps=None, rsf=None, rtol=1e-12, ma
     if s_eps is None: s_eps = 1.0
     eps = eps0 * (1 - smoothstep(s / s_eps))
     alpha0 = np.sqrt(np.maximum(cols['a2'], 0.) * H + eps**2)
+    if killing:
+        # Killing (static) lapse, odd through the throat (negative on the mirror side), tapered to 0 before the stuffing
+        # (taper over the exact mirror region s_m..s_m/2, so the stuffing has alpha = 0 exactly)
+        alpha0 = np.sign(s) * np.sqrt(np.maximum(cols['a2'], 0.)) * smoothstep((s - s_m) / (-0.5 * s_m))
     Phi_e = -cols['Om'] / q
     Phi_inf = -(we / c + q * Qe / re) / q   # -omega/q: Phi_e at infinity in the A_t(r_H) = 0 gauge (Coulomb tail removed)
     psi_r = (rsf[0] * np.exp(-0.5 * (cols['r'] - rsf[1])**2 / rsf[2]**2) * use) if rsf is not None else None
@@ -136,7 +140,8 @@ def build(sol, z_nodes, f_m=0.5, eps0=None, s_eps=None, rsf=None, rtol=1e-12, ma
     zz = np.exp(np.linspace(0, se, 20001)) * rhoH; Ez_ = S.sol(np.linspace(0, se, 20001))
     meta['R_wall'] = float(np.interp(o['R'], Ez_[0], zz))
     meta['r_norm'] = float(np.interp(o['R'] + 15., Ez_[0], zz))
-    return dict(r=z, A=cols['A'], X=cols['psi'], lnalpha=np.log(alpha0), Ez=cols['Ez'], Phi_e=Phi_e, Omega=cols['Om'], psi=psi_r,
+    if killing: meta['lapse_linear'] = 1; meta['eps0'] = 0.
+    return dict(r=z, A=cols['A'], X=cols['psi'], lnalpha=(alpha0 if killing else np.log(alpha0)), Ez=cols['Ez'], Phi_e=Phi_e, Omega=cols['Om'], psi=psi_r,
                 areal=cols['r'], alpha_static=np.sqrt(np.maximum(cols['a2'], 0)) * np.sign(s), meta=meta)
 
 def write_star(star, fname):
@@ -155,10 +160,10 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('pkl'); p.add_argument('--R', type=float, required=True); p.add_argument('--n', type=int, required=True)
     p.add_argument('--fm', type=float, default=0.5); p.add_argument('--eps0', type=float, default=None); p.add_argument('--seps', type=float, default=None)
-    p.add_argument('--rsf', type=float, nargs=3, default=None); p.add_argument('--out', default='charged_BSdata.dat')
+    p.add_argument('--rsf', type=float, nargs=3, default=None); p.add_argument('--out', default='charged_BSdata.dat'); p.add_argument('--killing', action='store_true', help='static (Killing) lapse, odd through the throat; 4th column is alpha (lapse_linear = 1)')
     a = p.parse_args()
     sol = pickle.load(open(a.pkl, 'rb'))
     z = np.arange(a.n) * a.R / (a.n - 1)
-    st = build(sol, z, f_m=a.fm, eps0=a.eps0, s_eps=a.seps, rsf=tuple(a.rsf) if a.rsf else None)
+    st = build(sol, z, f_m=a.fm, eps0=a.eps0, s_eps=a.seps, rsf=tuple(a.rsf) if a.rsf else None, killing=a.killing)
     write_star(st, a.out)
     print({k: round(v, 6) for k, v in st['meta'].items()})
