@@ -245,6 +245,8 @@ class Spacetime
         double c1; //CCZ4 damping params
         double c2;
         double c3 = 0.5;          // CCZ4 kappa3 (1 = fully covariant shift terms); was implicitly 1 + 1.5 sigma_BSSN before
+        double k1_outer = 0., k1_outer_zmin = -1.; //with k1_zmax: kappa1 = k1_outer beyond k1_outer_zmin
+        double theta_zmax = -1.; //CCZ4: if > 0, Theta is evolved only at z < theta_zmax and relaxed to zero beyond it
         double k1_zmax = -1.; //CCZ4: if > 0, kappa1 damping acts only at z < k1_zmax (tanh taper)
         int KO_vars = 0; //0: KO on all non-Maxwell variables; 1: BSSN variables only; 2: conformal-traceless sector only
         double KO_zmax = -1.; //if > 0, the non-Maxwell KO dissipation acts only at z < KO_zmax (tanh taper)

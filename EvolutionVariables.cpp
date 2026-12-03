@@ -2094,7 +2094,10 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
 
             // kappa1 damping: covariant_Z4 drops the lapse factor (kappa1 alpha -> kappa1) so the damping does not
             // switch off near punctures where alpha -> 0
-            const double k1 = (covariant_Z4 ? c1 : c1 * alpha) * ((k1_zmax > 0.) ? 0.5 * (1. - tanh((z - k1_zmax) / (0.05 * k1_zmax))) : 1.);
+            //k1_zmax > 0: kappa1 = c1 for z < k1_zmax and k1_outer for z > k1_outer_zmin, zero in between (tanh tapers)
+            const double k1_prof = (k1_zmax > 0.) ? 0.5 * (1. - tanh((z - k1_zmax) / (0.05 * k1_zmax)))
+                                   + ((k1_outer > 0. && k1_outer_zmin > 0.) ? (k1_outer / c1) * 0.5 * (1. + tanh((z - k1_outer_zmin) / (0.05 * k1_outer_zmin))) : 0.) : 1.;
+            const double k1 = (covariant_Z4 ? c1 : c1 * alpha) * k1_prof;
             // optionally scale the kappa1 damping of the Theta equation inside an apparent horizon: the energy non-conservation
             // of that term acting on the puncture's (truncation-error) Theta is the main driver of the horizon-mass drift in
             // under-resolved puncture evolutions; switching it off inside ~0.6 R_AH reduces the drift by ~30% (lower-order
@@ -2126,6 +2129,12 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
                             - 16. * M_PI * rho[j]) - 0.5 * k1_T * (D + c2 * n) * theta;
             else
                 rhs.theta[j] = 0.;
+            //theta_zmax > 0: Theta evolves only at z < theta_zmax and is relaxed to 0 (rate 1) beyond it
+            if (theta_zmax > 0.)
+            {
+                const double w = 0.5 * (1. - tanh((z - theta_zmax) / (0.05 * theta_zmax)));
+                rhs.theta[j] = w * rhs.theta[j] - (1. - w) * theta;
+            }
         }
 
         // add damping away from the outer edge. The centred 7-point KO stencil must not reach the outermost points, which are
@@ -2842,6 +2851,9 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "KO_zmax = ", KO_zmax, quiet);
         fill_parameter(current_line, "KO_vars = ", KO_vars, quiet);
         fill_parameter(current_line, "k1_zmax = ", k1_zmax, quiet);
+        fill_parameter(current_line, "theta_zmax = ", theta_zmax, quiet);
+        fill_parameter(current_line, "k1_outer = ", k1_outer, quiet);
+        fill_parameter(current_line, "k1_outer_zmin = ", k1_outer_zmin, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
         fill_parameter(current_line, "gamma_damp_zmax = ", gamma_damp_zmax, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);
