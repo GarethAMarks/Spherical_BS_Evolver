@@ -683,7 +683,13 @@ void Spacetime::apply_damping_at_point(int j,
     }
 
     const double h = dr * res_fac;
-    const double d_mult = damping_factor * ((h * h * h * h * h) / 64.0);
+    double d_mult = damping_factor * ((h * h * h * h * h) / 64.0);
+    //optional: restrict the non-Maxwell KO to z < KO_zmax (tanh taper of width 0.05 KO_zmax), e.g. the star interior only
+    if (KO_zmax > 0.)
+    {
+        const double zj = (j + grid_offset) * dr;
+        d_mult *= 0.5 * (1. - tanh((zj - KO_zmax) / (0.05 * KO_zmax)));
+    }
     // separate KO strength for the Maxwell variables (em_damping_factor < 0: same as damping_factor)
     const double em_mult = ((em_damping_factor < 0.) ? damping_factor : em_damping_factor) * ((h * h * h * h * h) / 64.0);
 
@@ -698,6 +704,16 @@ void Spacetime::apply_damping_at_point(int j,
 
     const State ko_raw = sevenPointDeriv(h, 6, sJ0, sJ1, sJ2, sJ3, sJ4, sJ5, sJ6);
     State damping_corr = d_mult * ko_raw;
+    //KO_vars = 1: metric (BSSN) variables only; 2: only the conformal-traceless sector (h_zz, h_ww, A_zz, A_ww, Gamma^z)
+    if (KO_vars >= 1)
+    {
+        damping_corr.csf = 0. * damping_corr.csf;
+        damping_corr.rsf = RSF{0., 0.};
+        if (KO_vars == 2)
+        {
+            damping_corr.bssn.chi = 0.; damping_corr.bssn.K = 0.; damping_corr.bssn.alpha = 0.; damping_corr.bssn.beta = 0.;
+        }
+    }
     if (charged)
     {
         damping_corr.em = em_mult * ko_raw.em;
@@ -716,7 +732,7 @@ void Spacetime::apply_damping_at_point(int j,
                                                   get(sJ3), sgn[4] * get(sJ4), sgn[5] * get(sJ5), sgn[6] * get(sJ6));
         };
         damping_corr.bssn.c_chris_Z = odd_corr(d_mult, [](const State& st) { return st.bssn.c_chris_Z; });
-        damping_corr.bssn.beta      = odd_corr(d_mult, [](const State& st) { return st.bssn.beta; });
+        damping_corr.bssn.beta      = (KO_vars == 2) ? 0. : odd_corr(d_mult, [](const State& st) { return st.bssn.beta; });
         if (charged)
         {
             damping_corr.em.A_z = odd_corr(em_mult, [](const State& st) { return st.em.A_z; });
@@ -2008,6 +2024,10 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         double gamma_eff = gamma_fac;
         if (constraint_preserving_BCs && shift_taper_frac > 0.)
             gamma_eff *= shift_taper_w[j];
+        //optional shift-independent damping of the Gamma^z constraint G = Gamma^z - Gamma^z(h) (the sigma_BSSN term vanishes for beta = 0)
+        if (gamma_damp > 0. && (gamma_damp_zmax <= 0. || z < gamma_damp_zmax))
+            rhs.states2[j].bssn.c_chris_Z -= gamma_damp * (c_chris_Z - inv_hzz * chris_Zzz[j] - n * inv_hww * chris_Zww[j])
+                                             * ((gamma_damp_zmax > 0.) ? 0.5 * (1. - tanh((z - 0.8 * gamma_damp_zmax) / (0.05 * gamma_damp_zmax))) : 1.);
         const double c_chris_Z_target = (shift_gamma_subtract && !c_chris_Z0.empty()) ? c_chris_Z0[j] : 0.;
         rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + gamma_eff * (c_chris_Z - c_chris_Z_target) - eta * beta): 0.;
        
@@ -2074,7 +2094,7 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
 
             // kappa1 damping: covariant_Z4 drops the lapse factor (kappa1 alpha -> kappa1) so the damping does not
             // switch off near punctures where alpha -> 0
-            const double k1 = covariant_Z4 ? c1 : c1 * alpha;
+            const double k1 = (covariant_Z4 ? c1 : c1 * alpha) * ((k1_zmax > 0.) ? 0.5 * (1. - tanh((z - k1_zmax) / (0.05 * k1_zmax))) : 1.);
             // optionally scale the kappa1 damping of the Theta equation inside an apparent horizon: the energy non-conservation
             // of that term acting on the puncture's (truncation-error) Theta is the main driver of the horizon-mass drift in
             // under-resolved puncture evolutions; switching it off inside ~0.6 R_AH reduces the drift by ~30% (lower-order
@@ -2819,6 +2839,11 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "inner_damp_frac = ", inner_damp_frac, quiet);
         fill_parameter(current_line, "shift_taper_frac = ", shift_taper_frac, quiet);
         fill_parameter(current_line, "shift_gamma_subtract = ", shift_gamma_subtract, quiet);
+        fill_parameter(current_line, "KO_zmax = ", KO_zmax, quiet);
+        fill_parameter(current_line, "KO_vars = ", KO_vars, quiet);
+        fill_parameter(current_line, "k1_zmax = ", k1_zmax, quiet);
+        fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
+        fill_parameter(current_line, "gamma_damp_zmax = ", gamma_damp_zmax, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);
         fill_parameter(current_line, "critical_eps = ", critical_eps, quiet);
         fill_parameter(current_line, "lapse_thresh = ", lapse_thresh, quiet);

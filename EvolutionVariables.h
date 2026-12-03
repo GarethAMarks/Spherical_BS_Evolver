@@ -245,6 +245,11 @@ class Spacetime
         double c1; //CCZ4 damping params
         double c2;
         double c3 = 0.5;          // CCZ4 kappa3 (1 = fully covariant shift terms); was implicitly 1 + 1.5 sigma_BSSN before
+        double k1_zmax = -1.; //CCZ4: if > 0, kappa1 damping acts only at z < k1_zmax (tanh taper)
+        int KO_vars = 0; //0: KO on all non-Maxwell variables; 1: BSSN variables only; 2: conformal-traceless sector only
+        double KO_zmax = -1.; //if > 0, the non-Maxwell KO dissipation acts only at z < KO_zmax (tanh taper)
+        double gamma_damp_zmax = -1.; //if > 0, gamma_damp acts only at z < gamma_damp_zmax (tapered from 0.8 gamma_damp_zmax)
+        double gamma_damp = 0.; //rate of the shift-independent damping term -gamma_damp (Gamma^z - Gamma^z(h))
         bool shift_gamma_subtract = 0; //if 1, the Gamma-driver drives Gamma^z towards its initial value instead of 0 (no drift to isotropic-like gauge)
         bool covariant_Z4 = 1;    // if true, kappa1 damping terms are not multiplied by the lapse (needed for punctures)
         bool theta_off; //disable theta evolution, essentially reducing to re-formulated BSSN-- deprecated now
