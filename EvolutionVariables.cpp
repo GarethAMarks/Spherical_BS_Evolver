@@ -2869,6 +2869,7 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "cr_ham = ", cr_ham, quiet);
         fill_parameter(current_line, "cr_stop_at_AH = ", cr_stop_at_AH, quiet);
         fill_parameter(current_line, "cr_verbose = ", cr_verbose, quiet);
+        fill_parameter(current_line, "cr_ham_relax = ", cr_ham_relax, quiet);
         fill_parameter(current_line, "k1_outer = ", k1_outer, quiet);
         fill_parameter(current_line, "k1_outer_zmin = ", k1_outer_zmin, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
@@ -3211,7 +3212,7 @@ void Spacetime::constraint_resolve(BSSNSlice* s, double t)
             {
                 if (j < jm) acc += 0.5 * dr * (dpsi_p[j] + dpsi_p[j + 1]);
                 BSSNState& b = s->states2[j].bssn;
-                const double psi_new = psi[j] - cr_relax * T[j] * acc;
+                const double psi_new = psi[j] - (cr_ham_relax > 0. ? cr_ham_relax : cr_relax) * T[j] * acc;
                 const double chi_new = std::max(min_chi, pow(psi_new, -4. / (D - 3.)));
                 max_dchi = std::max(max_dchi, std::abs(chi_new - b.chi) / std::max(min_chi, b.chi));
                 b.chi = chi_new;
