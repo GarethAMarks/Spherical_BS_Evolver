@@ -33,6 +33,11 @@ BS_resolution_factor = 1 #raise BS resolution in ID solver by this factor
 
 refinement_points = -1 1000 3000 4000 #after these points, effective resolution will be halved. Set first value as 0 or negative for no refinement
 adaptive_timestep = 0 #Berger-Oliger subcycling with mesh refinement: level L (1 = finest) steps with 2^(L-1) dt; the output cadences (write_CN_interval, AH_search_steps, write_interval) then count coarsest steps
+nonuniform_grid = 0 #non-uniform radial grid: uniform computational coordinate x (spacing R/(n_gridpoints-1)) mapped by dz/dx = 1/(1 + exp(grid_beta x^2 + grid_delta)); R is then the computational extent. Not compatible with refinement_points / adaptive_timestep; use with KO dissipation
+grid_delta = 5.0 #nonuniform_grid: spacing at the origin is dx/(1 + e^grid_delta)
+grid_beta = -1.0 #nonuniform_grid: (< 0) sets where the grid becomes uniform, x ~ sqrt(-grid_delta/grid_beta); must be uniform (dz/dx = 1) near the outer boundary
+cfl_dt = 0 #variable time step from the local light/1+log gauge speeds (grows where the lapse collapses); capped by KO stability and cfl_dt_max_factor
+cfl_dt_max_factor = 20 #cfl_dt: dt <= cfl_dt_max_factor * courant_factor * (smallest grid spacing)
 
 #Massless real scalar field params: [0.01322275631129742, 0.01322275638580322]
 add_real_field = 0 #whether to add a real SF before evolution
@@ -50,6 +55,8 @@ lo_guess = 0.001
 critical_eps = 1e-12
 sub_min_time = 75 #only count subcriticality after this time
 subcritical_time = 1000 #if no horizon after this amount of time has passed, assume subcritical
+ricci_track_steps = 0 #critical studies: update the max 4-Ricci scalar (written to subcritical.dat) every this many steps; 0 = only when Diagnostics.dat is written
+ricci_min_time = 10 #critical studies: ignore the 4-Ricci scalar before this time
 fill_subcritical = 1
 
 #evolution parameters

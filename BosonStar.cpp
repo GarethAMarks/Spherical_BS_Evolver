@@ -691,6 +691,25 @@ void BosonStar::rescale_lapse (double phi_shift)
 //simply calls find_frequency and fill_asymptotic in one; return 1 iff successful
 bool BosonStar::solve(bool quiet)
 {
+    //A_central = 0: no boson star (e.g. pure real-scalar-field collapse). Flat background with zero complex field; with a
+    //real field the metric is then solved for in its presence by resolve_with_rsf as usual.
+    if (A_central == 0.)
+    {
+        state.assign(n_gridpoints, FieldState{0., 1., 0., 0.});
+        const double dr = R / (n_gridpoints - 1.);
+        radius_array.resize(n_gridpoints);
+        for (int j = 0; j < n_gridpoints; j++)
+            radius_array[j] = j * dr;
+        omega = mu;
+        M = 0.;
+        r_99 = 0.;
+        if (!quiet)
+            cout << "A_central = 0: no boson star; flat background" << (add_real_field ? " plus real scalar field" : "") << endl;
+        if (add_real_field)
+            return resolve_with_rsf();
+        return true;
+    }
+
     find_frequency(quiet);
     bool success = fill_asymptotic(quiet);
     

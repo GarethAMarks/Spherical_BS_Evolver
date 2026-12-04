@@ -73,6 +73,13 @@ class BSSNSlice
         static int forced_below_j;
         //precomputed refinement level per index (Spacetime::refinement_levels), used by d_z when its size matches the slice
         static const std::vector<int>* level_table;
+        //non-uniform grid (Spacetime::nonuniform_grid): physical radius z_j, 1 / (dz/dx) and (d2z/dx2) / (dz/dx) at each
+        //index, where x is the uniform computational coordinate x_j = (j + offset) dr. Null on a uniform grid, in which
+        //case derivatives are taken directly in z exactly as before.
+        static const std::vector<double>* map_z;
+        static const std::vector<double>* map_inv_zx;
+        static const std::vector<double>* map_zxx_over_zx;
+        static double z_at(int j, double dr, double offset) { return map_z ? (*map_z)[j] : (j + offset) * dr; }
 
     //public vars are BSSN evolution/gauge variables; privates are auxiliary quantities used in evolution/diagnostic equations
     private:
@@ -105,7 +112,13 @@ class BSSNSlice
         double R;
         //finite-difference stencil at one index: the five indices (origin mirrors and outer one-sided / clamped stencils
         //applied), the spacing, and which values must be sign-flipped for odd-parity variables
-        struct DerivStencil { int J[5]; double h, h2; int outer_pos; bool flip0, flip1; }; //h2 = pow(h, 2), as used by fivePointDeriv
+        struct DerivStencil { int J[5]; double h, h2; int outer_pos; bool flip0, flip1; int index; }; //h2 = pow(h, 2), as used by fivePointDeriv
+        //chain rule on a non-uniform grid: converts x-derivatives at index j to z-derivatives (no-op when map_inv_zx is null)
+        static double to_z_deriv(int j, int order, double dx1, double dx2)
+        {
+            const double iz = (*map_inv_zx)[j];
+            return (order == 1) ? dx1 * iz : (dx2 - (*map_zxx_over_zx)[j] * dx1) * iz * iz;
+        }
         void build_stencil(int index, DerivStencil& st) const;
         double d_z_with(bssn_var var, const DerivStencil& st, int order) const; //derivative from a prebuilt stencil
         double d_z(bssn_var var, int index, int order); //takes z derivative of a BSSN variable on the current slice centred on given index
@@ -161,6 +174,25 @@ class Spacetime
         double k1_theta_inner_factor = 1.; // CCZ4: factor on the kappa1 damping of the Theta equation inside inner_damp_frac * R_AH
                                            // (0 reduces the puncture-driven horizon-mass drift by ~30%); 1 = unchanged
         double inner_damp_frac = 0.6;      // switch radius for that scaling as a fraction of the apparent-horizon radius
+        //non-uniform radial grid: a uniform computational coordinate x (spacing dr = R / (n_gridpoints - 1)) is mapped to
+        //the physical radius z by dz/dx = 1 / (1 + exp(grid_beta x^2 + grid_delta)) (cf. Jimenez-Vazquez & Alcubierre,
+        //arXiv:2206.01389, Eq. 42), giving spacing ~ dr / (1 + e^grid_delta) at the origin and dz/dx -> 1 far out.
+        //Derivatives are taken in x and converted with the chain rule. R is then the computational extent.
+        bool nonuniform_grid = 0;
+        bool cfl_dt = 0;               //variable time step from the local characteristic speeds (see cfl_time_step)
+        double cfl_dt_max_factor = 20.; //cfl_dt: cap on dt in units of courant_factor * (smallest spacing)
+        double cfl_time_step(const BSSNSlice& sl);
+        int ricci_track_steps = 0;    //critical studies: if > 0, update the max 4-Ricci scalar every this many steps (else only
+                                      //when Diagnostics.dat is written, as before)
+        double ricci_min_time = 10.;  //critical studies: the recorded max 4-Ricci scalar ignores times before this
+        double grid_delta = 5.;
+        double grid_beta = -1.;
+        std::vector<double> z_coord, inv_zx_coord, zxx_over_zx_coord, zx_coord; //per index; empty on a uniform grid
+        void fill_grid_map();                       //fills the arrays above and points the BSSNSlice statics at them
+        double grid_map_g(double x) const;          //dz/dx
+        double grid_map_r(double x) const;          //z(x), by Gauss-Legendre quadrature from the nearest node below
+        double gl_integral(double a, double b) const; //int_a^b (dz/dx) dx
+        double zpos(int j) const { return nonuniform_grid ? z_coord[j] : (j + grid_offset) * dr; } //physical radius of index j
         bool constraints_from_metric = 1;   // report the Hamiltonian constraint with the Ricci scalar built from the metric alone
                                             // (Gamma(h) in place of the evolved Gamma-tilde / Gamma-hat, no Z terms)
         double KO_chi_outer_frac = 0.5;     // CCZ4 only: KO dissipation on chi tapered to zero beyond this fraction of the outer
@@ -509,7 +541,7 @@ class Spacetime
         void compute_diagnostics(BSSNSlice* slice_ptr);
         void update_outer_boundary(double time_step);
         void fix_initial_field_mom();
-        std::vector<double> ham_init_rhs(double r, double chi, double eta);
+        std::vector<double> ham_init_rhs(double r, double chi, double eta, double x = -1.); //x >= 0: non-uniform grid, interpolate in x
         void solve_initial_ham(bool quiet = false);
         void constraint_resolve(BSSNSlice* slice_ptr, double t);
         void prepare_ham_solve(); //EXPERIMENTAL: try to return to pure isotropic coords + solve Ham constraint mid-run
