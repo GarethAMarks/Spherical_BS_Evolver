@@ -4131,7 +4131,16 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
     //solve BS at higher resolution and read in data to first slice, if not starting in other mode (checkpoint / thinshell read / gaussian start)
     if (BS_resolution_factor > 1 && start_time == 0 && !read_thinshell && !boson_star.gaussian_start)
     {
-        if (mpi_rank == 0)
+        if (mpi_rank == 0 && boson_star.charged)
+        {
+            //charged data come from a file: re-read it BS_resolution_factor times finer (e.g. a fine file for a coarse
+            //non-uniform evolution grid), so read_BS_data splines the file's own resolution rather than a coarse resample
+            boson_star.n_gridpoints = boson_star.n_gridpoints * BS_resolution_factor - BS_resolution_factor + 1;
+            if (!run_quietly)
+                cout << " \nRe-reading charged star data at " << boson_star.n_gridpoints << " points" << endl;
+            boson_star.read_charged_data();
+        }
+        else if (mpi_rank == 0)
         {
             boson_star.n_gridpoints = boson_star.n_gridpoints * BS_resolution_factor - BS_resolution_factor + 1;
 
