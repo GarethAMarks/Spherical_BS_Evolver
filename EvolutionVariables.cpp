@@ -3901,6 +3901,10 @@ void Spacetime::evolve()
     const auto evol_t0 = std::chrono::steady_clock::now();
     int steps_executed = 0;
 
+    // Central phase from the previous step, for the freq_central diagnostic (rank 0 only).
+    double phase_prev = 0.0, dt_prev = dt;
+    bool have_phase_prev = false;
+
     for (int time_step = 0; time_step < num_timesteps; time_step++)
     {
         ++steps_executed;
@@ -3918,16 +3922,25 @@ void Spacetime::evolve()
 
         //fill out array until we've reached maximum number of stored slices, then update last element + rotate at end.
         int n = (time_step > max_stored_slices - 2) ? (max_stored_slices - 2) : time_step;
-        double phase_ctr = 0.0, phase_last = 0.0;
-        if (time_step > 0) phase_last = phase_ctr;
+        double phase_ctr = 0.0;
         // MPI: states2[0] is only valid on rank 0. Compute central-point diagnostics
         // on rank 0 and broadcast the few scalars other ranks need for control flow.
         if (owns_origin())
             phase_ctr = std::arg( std::complex<double>(slices[n].states2[0].csf.phi_re, slices[n].states2[0].csf.phi_im));
 
-        double omega_approx = (phase_ctr - phase_last) / dt;
-
-        if (omega_approx < -M_PI / dt) omega_approx += 2 * M_PI / dt; //corrects jumps due to branch cuts
+        // Central frequency d(arg phi)/dt (coordinate time) from the phase change over the last step.
+        // The phase difference is wrapped into (-pi, pi], which handles the branch cut of arg in either
+        // direction; dt_prev is the step that took the previous slice to this one (it varies with cfl_dt).
+        double omega_approx = 0.0;
+        if (have_phase_prev)
+        {
+            double dphase = phase_ctr - phase_prev;
+            dphase -= 2. * M_PI * std::round(dphase / (2. * M_PI));
+            omega_approx = dphase / dt_prev;
+        }
+        phase_prev = phase_ctr;
+        dt_prev = dt;
+        have_phase_prev = true;
 
         if (n > 0) compute_dtK(n);
         M = slice_mass(current_slice_ptr); // volume-integral mass, output as M_ADM
