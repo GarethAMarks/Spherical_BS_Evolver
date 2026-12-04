@@ -1195,7 +1195,12 @@ void BSSNSlice::read_checkpoint(int time, int n_gridpoints)
             std::vector<double> v; double x;
             while (iss_all >> x) v.push_back(x);
             if (v.size() >= 20 && j < (int)states2.size())
+            {
                 states2[j].em = EMF{v[17], v[18], v[19]};
+                // real scalar field (columns 15, 16); without this a restart keeps the t = 0 pulse from the initial data
+                states2[j].rsf.psi = v[15];
+                states2[j].rsf.K_psi = v[16];
+            }
         }
         std::istringstream iss(line);
     double z;
@@ -3871,7 +3876,7 @@ void Spacetime::evolve()
     // (using ghost data at the owned edges) and MPI_Allgathers into a full array.
 
     int num_timesteps = ceil(stop_time / dt);
-    int last_checkpoint_time = 0;
+    int last_checkpoint_time = start_time; // do not overwrite the checkpoint a run restarts from
     int last_dump_time = 0;
     double super_detect_time = -1.0; //time at which supercriticality was first detected; -1 means not yet detected
     super_ah_radius = 0.0;
