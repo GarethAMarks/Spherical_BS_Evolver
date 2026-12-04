@@ -1188,13 +1188,17 @@ void BSSNSlice::read_checkpoint(int time, int n_gridpoints)
     int j = 0;
     while (std::getline(checkpoint_file, line))
     {
-        // Maxwell variables (charged matter) are the last three of the 19 data columns written by write_slice
+        // RSF (columns 15-16) and Maxwell variables (the last three) of the 19 data columns written by write_checkpoint
         {
             std::istringstream iss_all(line);
             std::vector<double> v; double x;
             while (iss_all >> x) v.push_back(x);
             if (v.size() >= 20 && j < (int)states2.size())
+            {
+                states2[j].rsf.psi = v[15]; // real scalar field: previously not restored, so a restart re-imposed the
+                states2[j].rsf.K_psi = v[16]; // initial-data RSF (the pulse reappeared and the scattered field vanished)
                 states2[j].em = EMF{v[17], v[18], v[19]};
+            }
         }
         std::istringstream iss(line);
     double z;
@@ -2864,6 +2868,7 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "cr_mom = ", cr_mom, quiet);
         fill_parameter(current_line, "cr_ham = ", cr_ham, quiet);
         fill_parameter(current_line, "cr_stop_at_AH = ", cr_stop_at_AH, quiet);
+        fill_parameter(current_line, "cr_verbose = ", cr_verbose, quiet);
         fill_parameter(current_line, "k1_outer = ", k1_outer, quiet);
         fill_parameter(current_line, "k1_outer_zmin = ", k1_outer_zmin, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
@@ -3232,6 +3237,11 @@ void Spacetime::constraint_resolve(BSSNSlice* s, double t)
             sweep(kind);
             double nn[3];
             norms(nn);
+            if (cr_verbose && mpi_rank == 0)
+            {
+                std::ofstream sw("constraint_resolve_sweeps.dat", std::ios::app);
+                sw << std::setprecision(8) << t << "   " << kind << "   " << it << "   " << cur[0] << "   " << nn[0] << "   " << cur[1] << "   " << nn[1] << "   " << cur[2] << "   " << nn[2] << endl;
+            }
             if (nn[kind] < cur[kind])
             {
                 std::copy(nn, nn + 3, cur);

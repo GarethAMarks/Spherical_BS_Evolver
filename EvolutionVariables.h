@@ -251,7 +251,7 @@ class Spacetime
         //(all points must be on the finest refinement level), reset Gamma-tilde to Gamma(h) and re-solve Gauss (E^z),
         //momentum (A_zz, A_ww) and Hamiltonian (chi) constraints by cr_iters defect-correction sweeps; tanh taper to 0 at cr_zmax
         double cr_interval = -1., cr_zmax = -1., cr_tstart = 0., cr_relax = 1.;
-        int cr_iters = 3, cr_gamma = 1, cr_gauss = 1, cr_mom = 1, cr_ham = 1, cr_stop_at_AH = 1;
+        int cr_verbose = 0, cr_iters = 3, cr_gamma = 1, cr_gauss = 1, cr_mom = 1, cr_ham = 1, cr_stop_at_AH = 1;
         double theta_zmax = -1.; //CCZ4: if > 0, Theta is evolved only at z < theta_zmax and relaxed to zero beyond it
         double k1_zmax = -1.; //CCZ4: if > 0, kappa1 damping acts only at z < k1_zmax (tanh taper)
         int KO_vars = 0; //0: KO on all non-Maxwell variables; 1: BSSN variables only; 2: conformal-traceless sector only
