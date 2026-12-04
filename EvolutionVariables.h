@@ -246,6 +246,12 @@ class Spacetime
         double c2;
         double c3 = 0.5;          // CCZ4 kappa3 (1 = fully covariant shift terms); was implicitly 1 + 1.5 sigma_BSSN before
         double k1_outer = 0., k1_outer_zmin = -1.; //with k1_zmax: kappa1 = k1_outer beyond k1_outer_zmin
+        double theta_damping_factor = -1.; //CCZ4: KO strength for Theta only (< 0: same as damping_factor)
+        //periodic constraint re-solve in the core (constraint_resolve): every cr_interval (> 0) time units, for z < cr_zmax
+        //(all points must be on the finest refinement level), reset Gamma-tilde to Gamma(h) and re-solve Gauss (E^z),
+        //momentum (A_zz, A_ww) and Hamiltonian (chi) constraints by cr_iters defect-correction sweeps; tanh taper to 0 at cr_zmax
+        double cr_interval = -1., cr_zmax = -1., cr_tstart = 0., cr_relax = 1.;
+        int cr_iters = 3, cr_gamma = 1, cr_gauss = 1, cr_mom = 1, cr_ham = 1, cr_stop_at_AH = 1;
         double theta_zmax = -1.; //CCZ4: if > 0, Theta is evolved only at z < theta_zmax and relaxed to zero beyond it
         double k1_zmax = -1.; //CCZ4: if > 0, kappa1 damping acts only at z < k1_zmax (tanh taper)
         int KO_vars = 0; //0: KO on all non-Maxwell variables; 1: BSSN variables only; 2: conformal-traceless sector only
@@ -504,6 +510,7 @@ class Spacetime
         void fix_initial_field_mom();
         std::vector<double> ham_init_rhs(double r, double chi, double eta);
         void solve_initial_ham(bool quiet = false);
+        void constraint_resolve(BSSNSlice* slice_ptr, double t);
         void prepare_ham_solve(); //EXPERIMENTAL: try to return to pure isotropic coords + solve Ham constraint mid-run
         void resize_temp_arrays();
         void add_spacetime_pert(double a, double k, double center);

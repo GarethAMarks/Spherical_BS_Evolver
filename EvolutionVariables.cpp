@@ -755,7 +755,8 @@ void Spacetime::apply_damping_at_point(int j,
         double& tJ4 = slice_ptr->theta[J[4]];
         double& tJ5 = slice_ptr->theta[J[5]];
         double& tJ6 = slice_ptr->theta[J[6]];
-        double theta_corr = d_mult * sevenPointDeriv<double>(h, 6, tJ0, tJ1, tJ2, tJ3, tJ4, tJ5, tJ6);
+        const double th_mult = (theta_damping_factor >= 0.) ? theta_damping_factor * ((h * h * h * h * h) / 64.0) : d_mult;
+        double theta_corr = th_mult * sevenPointDeriv<double>(h, 6, tJ0, tJ1, tJ2, tJ3, tJ4, tJ5, tJ6);
         rhs_theta[j] += theta_corr;
     }
 }
@@ -2140,7 +2141,7 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         // add damping away from the outer edge. The centred 7-point KO stencil must not reach the outermost points, which are
         // set by the boundary conditions and not themselves dissipated: with the cut-off at 3 points (stencil touching the
         // last point) the truncated operator is not dissipative and drives a slow global Theta / K mode in CCZ4.
-        if ((damping_factor != 0. || (charged && em_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
+        if ((damping_factor != 0. || (charged && em_damping_factor > 0.) || (use_CCZ4 && theta_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
             apply_damping_at_point(j, slice_ptr, rhs.states2, rhs.theta);
     }
 
@@ -2852,6 +2853,17 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "KO_vars = ", KO_vars, quiet);
         fill_parameter(current_line, "k1_zmax = ", k1_zmax, quiet);
         fill_parameter(current_line, "theta_zmax = ", theta_zmax, quiet);
+        fill_parameter(current_line, "theta_damping_factor = ", theta_damping_factor, quiet);
+        fill_parameter(current_line, "cr_interval = ", cr_interval, quiet);
+        fill_parameter(current_line, "cr_zmax = ", cr_zmax, quiet);
+        fill_parameter(current_line, "cr_tstart = ", cr_tstart, quiet);
+        fill_parameter(current_line, "cr_relax = ", cr_relax, quiet);
+        fill_parameter(current_line, "cr_iters = ", cr_iters, quiet);
+        fill_parameter(current_line, "cr_gamma = ", cr_gamma, quiet);
+        fill_parameter(current_line, "cr_gauss = ", cr_gauss, quiet);
+        fill_parameter(current_line, "cr_mom = ", cr_mom, quiet);
+        fill_parameter(current_line, "cr_ham = ", cr_ham, quiet);
+        fill_parameter(current_line, "cr_stop_at_AH = ", cr_stop_at_AH, quiet);
         fill_parameter(current_line, "k1_outer = ", k1_outer, quiet);
         fill_parameter(current_line, "k1_outer_zmin = ", k1_outer_zmin, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
@@ -3055,6 +3067,193 @@ void Spacetime::compute_dtK(int time_index)
     }
     dtK_L2 = sqrt(bss_mpi::sum(dtK_local));
     dtK_L2 = abs(dtK_L2 - 1);
+}
+
+//Periodic constraint re-solve in the core, z < cr_zmax (see header). Defect correction: each sweep evaluates the discrete
+//constraints with the evolution code's own operators and corrects one variable per constraint by inverting the principal
+//(flat-conformal-metric) part of that constraint as a radial ODE, integrated outward from the regular centre:
+//  Gauss: (1/W) d_z(W dE) = -Gauss,       W = z^n sqrt(h_zz h_ww^n) chi^{-(n+1)/2}             -> E^z
+//  Mom:   (1/w) d_z(w dA) = -h_zz Mom_Z,  w = z^{n+1} chi^{-(n+1)/2}, dA_ww = -h_ww dA / (n h_zz) -> A_zz, A_ww (traceless)
+//  Ham:   lap(dpsi) = h_zz psi^q Ham / c,  chi = psi^{-4/(D-3)}, c = 4(D-2)/(D-3), q = (D+1)/(D-3),
+//         dpsi'(0) = 0, dpsi(z_max) = 0                                                         -> chi
+//Gamma-tilde^z is reset to Gamma^z(h) first. Every correction is multiplied by a tanh taper that is ~1 inside 0.8 z_max and
+//~0 at z_max. Serial only (the region must be owned by one rank); the slice must be fully synchronised (all levels).
+void Spacetime::constraint_resolve(BSSNSlice* s, double t)
+{
+    static bool warned = false;
+    const double n = D - 2.;
+    const int jm = (int)std::floor(cr_zmax / dr - grid_offset);
+    if (jm < 8 || owned_begin() > 0 || owned_end() < jm + 8)
+    {
+        if (!warned && mpi_rank == 0) cout << "WARNING: constraint_resolve needs the region z < cr_zmax on one rank; skipped" << endl;
+        warned = true;
+        return;
+    }
+    for (int j = 0; j <= jm + 4; j++)
+        if (!active_points[j])
+        {
+            if (!warned) cout << "WARNING: constraint_resolve region z < cr_zmax is not all on the finest level; skipped" << endl;
+            warned = true;
+            return;
+        }
+
+    current_slice_ptr = s;
+    std::vector<double> z(jm + 1), T(jm + 1);
+    for (int j = 0; j <= jm; j++)
+    {
+        z[j] = (j + grid_offset) * dr;
+        T[j] = 0.5 * (1. - tanh((z[j] - 0.85 * cr_zmax) / (0.04 * cr_zmax)));
+    }
+    const int jn = (int)std::floor(0.8 * cr_zmax / dr - grid_offset); //norms over the untapered region
+
+    //radial-L2 norms over z < 0.8 z_max
+    auto norms = [&](double out[3])
+    {
+        compute_auxiliary_quantities(s, 0);
+        compute_diagnostics(s);
+        out[0] = out[1] = out[2] = 0.;
+        for (int j = 0; j <= jn; j++)
+        {
+            const double wgt = dr * pow(z[j], n) * pow(std::max(min_chi, s->states2[j].bssn.chi), -0.5 * (n + 1.)); //proper volume
+            out[0] += wgt * Ham_adm[j] * Ham_adm[j];
+            out[1] += wgt * Mom_Z[j] * Mom_Z[j];
+            if (charged) out[2] += wgt * Gauss[j] * Gauss[j];
+        }
+        for (int k = 0; k < 3; k++) out[k] = sqrt(out[k]);
+    };
+
+    //cumulative trapezoid from the centre (integrands vanish at z = 0)
+    auto cumint = [&](const std::vector<double>& f, std::vector<double>& Ic)
+    {
+        Ic.assign(jm + 1, 0.);
+        Ic[0] = 0.5 * z[0] * f[0];
+        for (int j = 1; j <= jm; j++) Ic[j] = Ic[j - 1] + 0.5 * dr * (f[j - 1] + f[j]);
+    };
+
+    double n0[3], n1[3];
+    norms(n0);
+
+    if (cr_gamma)
+    {
+        for (int j = 0; j <= jm; j++)
+        {
+            const double Gamma_h = h_ZZ[j] * chris_Zzz[j] + n * h_WW[j] * chris_Zww[j];
+            double& G = s->states2[j].bssn.c_chris_Z;
+            G = (1. - T[j]) * G + T[j] * Gamma_h;
+        }
+    }
+
+    std::vector<double> f(jm + 1), Ic(jm + 1);
+    double max_dchi = 0., max_dA = 0., max_dE = 0.;
+    //one defect-correction sweep for constraint kind (0 Ham -> chi, 1 Mom -> A, 2 Gauss -> E^z), residuals from the current slice
+    auto sweep = [&](int kind)
+    {
+        compute_auxiliary_quantities(s, 0);
+        compute_diagnostics(s);
+
+        if (kind == 2)
+        {
+            for (int j = 0; j <= jm; j++)
+            {
+                const BSSNState& b = s->states2[j].bssn;
+                f[j] = pow(z[j], n) * sqrt(b.h_zz * pow(b.h_ww, n)) * pow(std::max(min_chi, b.chi), -0.5 * (n + 1.)) * Gauss[j];
+            }
+            cumint(f, Ic);
+            for (int j = 0; j <= jm; j++)
+            {
+                const BSSNState& b = s->states2[j].bssn;
+                const double W = pow(z[j], n) * sqrt(b.h_zz * pow(b.h_ww, n)) * pow(std::max(min_chi, b.chi), -0.5 * (n + 1.));
+                const double dE = (z[j] > 0.) ? -cr_relax * T[j] * Ic[j] / W : 0.;
+                s->states2[j].em.E_z += dE;
+                max_dE = std::max(max_dE, std::abs(dE));
+            }
+        }
+
+        if (kind == 1)
+        {
+            for (int j = 0; j <= jm; j++)
+            {
+                const BSSNState& b = s->states2[j].bssn;
+                f[j] = pow(z[j], n + 1.) * pow(std::max(min_chi, b.chi), -0.5 * (n + 1.)) * b.h_zz * Mom_Z[j];
+            }
+            cumint(f, Ic);
+            for (int j = 0; j <= jm; j++)
+            {
+                BSSNState& b = s->states2[j].bssn;
+                const double w = pow(z[j], n + 1.) * pow(std::max(min_chi, b.chi), -0.5 * (n + 1.));
+                const double dA = (z[j] > 0.) ? -cr_relax * T[j] * Ic[j] / w : 0.;
+                b.A_zz += dA;
+                b.A_ww -= b.h_ww * dA / (n * b.h_zz);
+                max_dA = std::max(max_dA, std::abs(dA));
+            }
+        }
+
+        if (kind == 0)
+        {
+            const double c = 4. * (D - 2.) / (D - 3.), q = (D + 1.) / (D - 3.);
+            std::vector<double> psi(jm + 1), dpsi_p(jm + 1);
+            for (int j = 0; j <= jm; j++)
+            {
+                const BSSNState& b = s->states2[j].bssn;
+                psi[j] = pow(std::max(min_chi, b.chi), -0.25 * (D - 3.));
+                f[j] = pow(z[j], n) * b.h_zz * pow(psi[j], q) * Ham[j] / c;
+            }
+            cumint(f, Ic);
+            for (int j = 0; j <= jm; j++) dpsi_p[j] = (z[j] > 0.) ? Ic[j] / pow(z[j], n) : 0.;
+            //dpsi(z) = -int_z^{z_max} dpsi' (Dirichlet at z_max)
+            double acc = 0.;
+            for (int j = jm; j >= 0; j--)
+            {
+                if (j < jm) acc += 0.5 * dr * (dpsi_p[j] + dpsi_p[j + 1]);
+                BSSNState& b = s->states2[j].bssn;
+                const double psi_new = psi[j] - cr_relax * T[j] * acc;
+                const double chi_new = std::max(min_chi, pow(psi_new, -4. / (D - 3.)));
+                max_dchi = std::max(max_dchi, std::abs(chi_new - b.chi) / std::max(min_chi, b.chi));
+                b.chi = chi_new;
+            }
+        }
+
+        make_A_traceless(s);
+        fill_inactive_points(*s);
+        exchange_ghosts(*s);
+    };
+
+    //stages in order Gauss, Mom, Ham; each sweep is kept only if it lowers its own constraint's core norm
+    int n_acc[3] = {0, 0, 0};
+    const int flags[3] = {cr_ham, cr_mom, cr_gauss && charged};
+    double cur[3];
+    norms(cur);
+    for (int kind : {2, 1, 0})
+    {
+        if (!flags[kind]) continue;
+        for (int it = 0; it < cr_iters; it++)
+        {
+            std::vector<State> snap(s->states2.begin(), s->states2.begin() + jm + 1);
+            sweep(kind);
+            double nn[3];
+            norms(nn);
+            if (nn[kind] < cur[kind])
+            {
+                std::copy(nn, nn + 3, cur);
+                n_acc[kind]++;
+            }
+            else
+            {
+                std::copy(snap.begin(), snap.end(), s->states2.begin());
+                fill_inactive_points(*s);
+                exchange_ghosts(*s);
+                break;
+            }
+        }
+    }
+
+    norms(n1);
+    if (mpi_rank == 0)
+    {
+        std::ofstream cr_file("constraint_resolve.dat", std::ios::app);
+        cr_file << std::setprecision(8) << t << "   " << n0[0] << "   " << n1[0] << "   " << n0[1] << "   " << n1[1]
+                << "   " << n0[2] << "   " << n1[2] << "   " << max_dchi << "   " << max_dA << "   " << max_dE << "   " << n_acc[0] << "   " << n_acc[1] << "   " << n_acc[2] << endl;
+    }
 }
 
 void Spacetime::prepare_ham_solve()  //EXPERIMENTAL: try to return to pure isotropic coords + solve Ham constraint mid-run
@@ -4075,6 +4274,13 @@ void Spacetime::evolve()
         // Refresh ghost zones of the freshly-updated slice so next step's RHS
         // sees consistent-time values across the domain boundary.
         exchange_ghosts(slices[n + 1]);
+
+        if (cr_interval > 0. && cr_zmax > 0. && t + dt >= cr_tstart && std::floor((t + dt) / cr_interval) > std::floor(t / cr_interval)
+            && !(cr_stop_at_AH && ah_radius > 0.))
+        {
+            constraint_resolve(&slices[n + 1], t + dt);
+            current_slice_ptr = &slices[n + 1];
+        }
 
         if (do_ah_search && time_step % AH_search_steps == 0)
         {
