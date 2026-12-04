@@ -714,6 +714,17 @@ void Spacetime::apply_damping_at_point(int j,
             damping_corr.bssn.chi = 0.; damping_corr.bssn.K = 0.; damping_corr.bssn.alpha = 0.; damping_corr.bssn.beta = 0.;
         }
     }
+    //separate KO for the real scalar field (rsf_damping_factor >= 0), optionally only at z < rsf_ko_zmax
+    if (add_real_field && rsf_damping_factor >= 0.)
+    {
+        double rsf_mult = rsf_damping_factor * ((h * h * h * h * h) / 64.0);
+        if (rsf_ko_zmax > 0.)
+        {
+            const double zj = (j + grid_offset) * dr;
+            rsf_mult *= 0.5 * (1. - tanh((zj - rsf_ko_zmax) / (0.05 * rsf_ko_zmax)));
+        }
+        damping_corr.rsf = RSF{rsf_mult * ko_raw.rsf.psi, rsf_mult * ko_raw.rsf.K_psi};
+    }
     if (charged)
     {
         damping_corr.em = em_mult * ko_raw.em;
@@ -2145,7 +2156,7 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         // add damping away from the outer edge. The centred 7-point KO stencil must not reach the outermost points, which are
         // set by the boundary conditions and not themselves dissipated: with the cut-off at 3 points (stencil touching the
         // last point) the truncated operator is not dissipative and drives a slow global Theta / K mode in CCZ4.
-        if ((damping_factor != 0. || (charged && em_damping_factor > 0.) || (use_CCZ4 && theta_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
+        if ((damping_factor != 0. || (charged && em_damping_factor > 0.) || (use_CCZ4 && theta_damping_factor > 0.) || (add_real_field && rsf_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
             apply_damping_at_point(j, slice_ptr, rhs.states2, rhs.theta);
     }
 
@@ -2870,6 +2881,8 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "cr_stop_at_AH = ", cr_stop_at_AH, quiet);
         fill_parameter(current_line, "cr_verbose = ", cr_verbose, quiet);
         fill_parameter(current_line, "cr_ham_relax = ", cr_ham_relax, quiet);
+        fill_parameter(current_line, "rsf_damping_factor = ", rsf_damping_factor, quiet);
+        fill_parameter(current_line, "rsf_ko_zmax = ", rsf_ko_zmax, quiet);
         fill_parameter(current_line, "k1_outer = ", k1_outer, quiet);
         fill_parameter(current_line, "k1_outer_zmin = ", k1_outer_zmin, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
