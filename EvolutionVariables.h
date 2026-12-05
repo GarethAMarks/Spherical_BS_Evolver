@@ -248,6 +248,7 @@ class Spacetime
         double k1_zmax = -1.; //CCZ4: if > 0, kappa1 damping acts only at z < k1_zmax (tanh taper)
         int KO_vars = 0; //0: KO on all non-Maxwell variables; 1: BSSN variables only; 2: conformal-traceless sector only
         double KO_zmax = -1.; //if > 0, the non-Maxwell KO dissipation acts only at z < KO_zmax (tanh taper)
+        double shift_speed_pow = 0.; //if > 0, the whole Gamma-driver rhs (driving and eta damping) is multiplied by (alpha^2 chi)^shift_speed_pow: 1 makes the shift mode luminal in deep potential wells
         double shift_zmax = -1.; //if > 0, the Gamma-driver coupling is tapered to zero beyond z = shift_zmax (tanh, width 0.05 shift_zmax): a shift local to a black hole
         double cn_zmin = 0.; //constraint norms exclude z < cn_zmin (e.g. the stuffed interior of a hairy-BH slice), and rho0_init / rho_e0_init are then maxima over z >= cn_zmin
         double freeze_z = -1.; //if > 0, every evolution rhs is multiplied by 0.5 (1 + tanh((z - freeze_z) / (0.1 freeze_z))): a frozen (effectively excised) black-hole interior inside the throat

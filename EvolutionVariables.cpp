@@ -2041,7 +2041,10 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
             rhs.states2[j].bssn.c_chris_Z -= gamma_damp * (c_chris_Z - inv_hzz * chris_Zzz[j] - n * inv_hww * chris_Zww[j])
                                              * ((gamma_damp_zmax > 0.) ? 0.5 * (1. - tanh((z - 0.8 * gamma_damp_zmax) / (0.05 * gamma_damp_zmax))) : 1.);
         const double c_chris_Z_target = (shift_gamma_subtract && !c_chris_Z0.empty()) ? c_chris_Z0[j] : 0.;
-        rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + gamma_eff * (c_chris_Z - c_chris_Z_target) - eta * beta): 0.;
+        double shift_F = 1.;
+        if (shift_speed_pow > 0.)
+            shift_F = pow(std::max(alpha * alpha * chi, 1e-300), shift_speed_pow);
+        rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + shift_F * (gamma_eff * (c_chris_Z - c_chris_Z_target) - eta * beta)): 0.;
        
         // ComplexScalarField RHS for matter variables (uses internal origin regularization and geometric couplings)
         CSF d_z_csf{d_z_phi_re, d_z_phi_im, d_z(v_K_phi_re, j), d_z(v_K_phi_im, j)};
@@ -2864,6 +2867,7 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "KO_vars = ", KO_vars, quiet);
         fill_parameter(current_line, "k1_zmax = ", k1_zmax, quiet);
         fill_parameter(current_line, "shift_zmax = ", shift_zmax, quiet);
+        fill_parameter(current_line, "shift_speed_pow = ", shift_speed_pow, quiet);
         fill_parameter(current_line, "cn_zmin = ", cn_zmin, quiet);
         fill_parameter(current_line, "cn_ah_fac = ", cn_ah_fac, quiet);
         fill_parameter(current_line, "lapse_freeze_z = ", lapse_freeze_z, quiet);
