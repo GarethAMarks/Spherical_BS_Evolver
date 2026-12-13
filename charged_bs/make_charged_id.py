@@ -91,7 +91,7 @@ def extrema(y):
 # ----------------------------------------------------------------------------------------------------------------------
 # high-accuracy re-integration of the metric + Maxwell field for a converged scalar profile
 # ----------------------------------------------------------------------------------------------------------------------
-def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, rsf=None):
+def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, rsf=None, deform=None):
     """Given the solver's profile (r_sol, Y = [a, b, mt, L, wt, Qt]) return dict of node arrays for SBSE.
     A(r) is represented by an even quintic spline through the solver values; m, ln alpha, omega + q A_t, Q (and the
     Noether charge) are integrated with DOP853 for that A(r).
@@ -99,10 +99,16 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
     time-symmetric perturbed star that satisfies the Hamiltonian, momentum and Gauss constraints exactly (eps > 0 adds
     matter).
     rsf = (amp, r0, width): add a time-symmetric massless real scalar psi = amp exp(-(r - r0)^2 / (2 width^2)) (the SBSE
-    real_amp/real_center/real_sigma convention) to the constraint solve; it is written as an 8th column."""
+    real_amp/real_center/real_sigma convention) to the constraint solve; it is written as an 8th column.
+    deform = dict(scale=s, stretch=lam, wfac=d): pure charged-scalar deformations of the star, applied before the
+    constraint solve: A(r) -> (1 + s) A(r / lam), and the central (omega + q A_t)/alpha -> (1 + d) times the star's value.
+    All keep the data time-symmetric with Pi = i Omega A, so the momentum density (and the momentum constraint) vanish
+    identically; Hamiltonian, Gauss and the polar-slicing lapse are then re-integrated as ODEs as for the star."""
     v = s0 / np.sqrt(2.0)
     A_sol = v * Y[:, 0]
     w_c = s0 * Y[0, 4]                       # central omega + q A_t (unnormalised time, alpha(0) = 1)
+    dfm = dict(scale=0.0, stretch=1.0, wfac=0.0); dfm.update(deform or {})
+    w_c = w_c * (1.0 + dfm['wfac'])
     # even extension about r = 0 and exponential tail beyond the solver's outer radius
     rN = r_sol[-1]
     Om2N = s0**2 * Y[-1, 4]**2 * np.exp(-2 * Y[-1, 3])
@@ -115,6 +121,16 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
     if pert is not None:
         eps, r0, wid = pert
         AA = AA + eps * A_sol[0] * (np.exp(-(np.abs(rr) - r0)**2 / wid**2) + (np.exp(-(np.abs(rr) + r0)**2 / wid**2) if r0 != 0 else 0.))
+    AA = AA * (1.0 + dfm['scale'])
+    for (be, br0, bw) in dfm.get('bumps', []):       # extra Gaussian bumps eps * A(0) * exp(-(r - r0)^2 / w^2)
+        AA = AA + be * A_sol[0] * (np.exp(-(np.abs(rr) - br0)**2 / bw**2) + np.exp(-(np.abs(rr) + br0)**2 / bw**2))
+    rr = rr * dfm['stretch']
+    obumps = list(dfm.get('obumps', []))             # Omega -> Omega * (1 + sum eps exp(-(r - r0)^2 / w^2)) (free data)
+    def ofac(r):
+        f = 1.0
+        for (oe, o0, ow) in obumps:
+            f = f + oe * np.exp(-(r - o0)**2 / ow**2)
+        return f
     keep = np.concatenate([[True], np.diff(rr) > 1e-10])
     splA = make_interp_spline(rr[keep], AA[keep], k=5)
     dsplA = splA.derivative()
@@ -129,7 +145,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
         A = splA(r); Ap = dsplA(r)
         X2 = 1.0 / (1.0 - 2.0 * m / r)
         X = np.sqrt(X2)
-        Om = w * np.exp(-L)
+        Om = w * np.exp(-L) * ofac(r)
         V = A**2 * (1 - 2 * A**2 / s0**2)**2
         kin = Om**2 * A**2 + Ap**2 / X2
         if rsf is not None:
@@ -172,7 +188,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
     lnalpha = L - np.log(ainf)
     alpha = np.exp(lnalpha)
     omega = w[-1] / ainf + q * Q[-1] / rE
-    Omega = w * np.exp(-L)                          # (omega + q A_t) / alpha, normalisation independent
+    Omega = w * np.exp(-L) * ofac(r)                # (omega + q A_t) / alpha (times the optional Omega deformation)
     A_t = (w / ainf - omega) / q if q != 0 else np.zeros_like(r)
     Phi_e = -A_t / alpha
     Ez = np.where(r > 0, Q / np.maximum(r, 1e-300)**2 / X, 0.0)
@@ -190,7 +206,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
                           Mhat=s0**2 * M, Nhat=s0**3 * Ntot))
 
 
-def to_isotropic(s0, q, r_sol, Y, z_nodes, pert=None, rsf=None, h_fine=0.002):
+def to_isotropic(s0, q, r_sol, Y, z_nodes, pert=None, rsf=None, h_fine=0.002, deform=None):
     """Rewrite the star at isotropic-radius nodes z_nodes (gamma_ij = psi^4 delta_ij, psi = sqrt(R / z)).
     Pass 1 builds the areal star on a fine grid and integrates ln z = ln R + int_0^R (X - 1) / R' dR' + C, with C fixed so
     that z(R) matches the Reissner-Nordstrom isotropic radius at the outer point. Pass 2 re-integrates the star at the
@@ -200,7 +216,7 @@ def to_isotropic(s0, q, r_sol, Y, z_nodes, pert=None, rsf=None, h_fine=0.002):
     # areal outer radius needed: z_out + M + a margin (z ~ R - M far out)
     R_out = z_nodes[-1] * 1.25 + 80.0
     Rf = np.arange(0.0, R_out + h_fine / 2, h_fine)
-    fine = build_star(s0, q, r_sol, Y, Rf, pert=pert, rsf=rsf)
+    fine = build_star(s0, q, r_sol, Y, Rf, pert=pert, rsf=rsf, deform=deform)
     M, Q = fine['meta']['M'], fine['meta']['Q']
     X = fine['X']
     g = np.zeros_like(Rf); g[1:] = (X[1:] - 1.0) / Rf[1:]
@@ -217,7 +233,7 @@ def to_isotropic(s0, q, r_sol, Y, z_nodes, pert=None, rsf=None, h_fine=0.002):
     ratio = np.empty_like(Rf); ratio[1:] = Rf[1:] / zf[1:]; ratio[0] = np.exp(-C)
     sR = make_interp_spline(zf, ratio, k=5)
     Rz = z_nodes * sR(z_nodes)
-    star = build_star(s0, q, r_sol, Y, Rz, pert=pert, rsf=rsf)
+    star = build_star(s0, q, r_sol, Y, Rz, pert=pert, rsf=rsf, deform=deform)
     # Q(R) back from the areal E^z = Q / (R^2 X)
     Qr = star['Ez'] * Rz**2 * star['X']
     psi_c = np.sqrt(sR(z_nodes))                     # conformal factor sqrt(R / z)
@@ -308,6 +324,13 @@ def main():
                    help='add a time-symmetric massless real scalar Gaussian (evolve with add_real_field = 1)')
     w.add_argument('--pert', type=float, nargs=3, metavar=('EPS', 'R0', 'WIDTH'),
                    help='add EPS*A(0)*exp(-(r-R0)^2/WIDTH^2) to the scalar amplitude (EPS > 0 adds matter)')
+    w.add_argument('--scale', type=float, default=0.0, help='deformation A -> (1 + SCALE) A')
+    w.add_argument('--stretch', type=float, default=1.0, help='deformation A(r) -> A(r / STRETCH) (areal r)')
+    w.add_argument('--wfac', type=float, default=0.0, help='deformation: central (omega + q A_t)/alpha -> (1 + WFAC) x')
+    w.add_argument('--bump', type=float, nargs=3, action='append', default=[], metavar=('EPS', 'R0', 'WIDTH'),
+                   help='extra Gaussian bump EPS*A(0)*exp(-(r-R0)^2/WIDTH^2), repeatable (areal r)')
+    w.add_argument('--obump', type=float, nargs=3, action='append', default=[], metavar=('EPS', 'R0', 'WIDTH'),
+                   help='Omega deformation Omega -> Omega (1 + EPS exp(-(r-R0)^2/WIDTH^2)), repeatable (areal r)')
     w.add_argument('--isotropic', action='store_true',
                    help='write at isotropic-radius nodes (evolve with isotropic = 1); --rsf/--pert radii stay areal')
     a = ap.parse_args()
@@ -348,11 +371,12 @@ def main():
                       'star\'s values)' % (par.get('sigma'), par.get('solitonic'), fam['s0']))
         r_sol, Y = (row['r'], row['Y']) if a.no_refine else refine_row(fam, row)
         r_nodes = np.linspace(0.0, R, n)
+        dfm = dict(scale=a.scale, stretch=a.stretch, wfac=a.wfac, bumps=[tuple(b) for b in a.bump], obumps=[tuple(b) for b in a.obump])
         if a.isotropic:
-            star = to_isotropic(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf)
+            star = to_isotropic(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf, deform=dfm)
         else:
-            star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf)
-        write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2, **({} if a.pert is None else dict(pert_eps=a.pert[0], pert_r0=a.pert[1], pert_width=a.pert[2])), **({} if a.rsf is None else dict(real_amp=a.rsf[0], real_center=a.rsf[1], real_sigma=a.rsf[2]))))
+            star = build_star(fam['s0'], fam['qh'] * fam['s0'], r_sol, Y, r_nodes, pert=a.pert, rsf=a.rsf, deform=dfm)
+        write_star(star, a.out, extra=dict(family_index=a.index, Wc2=row['lam']**2, **({} if a.pert is None else dict(pert_eps=a.pert[0], pert_r0=a.pert[1], pert_width=a.pert[2])), **({} if a.rsf is None else dict(real_amp=a.rsf[0], real_center=a.rsf[1], real_sigma=a.rsf[2])), deform_scale=a.scale, deform_stretch=a.stretch, deform_wfac=a.wfac))
         mt = star['meta']
         print('wrote %s: sigma0=%g qhat=%g Wc2=%.5f  M=%.6g Q=%.6g Q/M=%.6f N=%.6g omega=%.6g R_wall=%.3f C=%.4f '
               'alpha_c=%.4g r_norm=%.2f' % (a.out, fam['s0'], fam['qh'], row['lam']**2, mt['M'], mt['Q'], mt['QoverM'],
