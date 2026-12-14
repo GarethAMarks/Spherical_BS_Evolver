@@ -133,7 +133,12 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
         return f
     keep = np.concatenate([[True], np.diff(rr) > 1e-10])
     splA = make_interp_spline(rr[keep], AA[keep], k=5)
+    if dfm.get('A_spline') is not None:              # replace A(r) by a given even spline (areal r), e.g. an interpolation
+        splA = dfm['A_spline']                       # between two stars; scale/stretch/bumps above are then ignored
     dsplA = splA.derivative()
+    Om_spl = dfm.get('Om_spline')                    # optional free-data Omega(r) profile replacing (omega + q A_t)/alpha
+    if Om_spl is not None:
+        w_c = float(Om_spl(0.0))
 
     if rsf is not None:
         ramp, rc, rw = rsf
@@ -145,7 +150,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
         A = splA(r); Ap = dsplA(r)
         X2 = 1.0 / (1.0 - 2.0 * m / r)
         X = np.sqrt(X2)
-        Om = w * np.exp(-L) * ofac(r)
+        Om = (Om_spl(r) if Om_spl is not None else w * np.exp(-L)) * ofac(r)
         V = A**2 * (1 - 2 * A**2 / s0**2)**2
         kin = Om**2 * A**2 + Ap**2 / X2
         if rsf is not None:
@@ -188,7 +193,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
     lnalpha = L - np.log(ainf)
     alpha = np.exp(lnalpha)
     omega = w[-1] / ainf + q * Q[-1] / rE
-    Omega = w * np.exp(-L) * ofac(r)                # (omega + q A_t) / alpha (times the optional Omega deformation)
+    Omega = (Om_spl(r) if Om_spl is not None else w * np.exp(-L)) * ofac(r)   # (omega + q A_t)/alpha unless Omega given (x Omega deformation)
     A_t = (w / ainf - omega) / q if q != 0 else np.zeros_like(r)
     Phi_e = -A_t / alpha
     Ez = np.where(r > 0, Q / np.maximum(r, 1e-300)**2 / X, 0.0)
