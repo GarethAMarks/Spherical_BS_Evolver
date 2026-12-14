@@ -91,6 +91,15 @@ def extrema(y):
 # ----------------------------------------------------------------------------------------------------------------------
 # high-accuracy re-integration of the metric + Maxwell field for a converged scalar profile
 # ----------------------------------------------------------------------------------------------------------------------
+POTENTIAL = 'solitonic'          # 'solitonic': V = |phi|^2 (1 - 2|phi|^2/sigma0^2)^2;  'mini': V = |phi|^2 (mu = 1)
+
+
+def potential(A, s0):
+    if POTENTIAL == 'mini':
+        return A**2
+    return A**2 * (1 - 2 * A**2 / s0**2)**2
+
+
 def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, rsf=None, deform=None):
     """Given the solver's profile (r_sol, Y = [a, b, mt, L, wt, Qt]) return dict of node arrays for SBSE.
     A(r) is represented by an even quintic spline through the solver values; m, ln alpha, omega + q A_t, Q (and the
@@ -151,7 +160,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
         X2 = 1.0 / (1.0 - 2.0 * m / r)
         X = np.sqrt(X2)
         Om = (Om_spl(r) if Om_spl is not None else w * np.exp(-L)) * ofac(r)
-        V = A**2 * (1 - 2 * A**2 / s0**2)**2
+        V = potential(A, s0)
         kin = Om**2 * A**2 + Ap**2 / X2
         if rsf is not None:
             kin = kin + psi_p(r)**2 / X2
@@ -165,7 +174,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
 
     # series start at small r
     A_c = float(splA(0.0)); Om_c = w_c
-    V_c = A_c**2 * (1 - 2 * A_c**2 / s0**2)**2
+    V_c = potential(A_c, s0)
     rho_c = 0.5 * (Om_c**2 * A_c**2 + V_c); p_c = 0.5 * (Om_c**2 * A_c**2 - V_c)
     r1 = 1e-4
     y1 = [4 * PI / 3 * rho_c * r1**3, 2 * PI / 3 * (rho_c + 3 * p_c) * r1**2,
@@ -206,7 +215,7 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
     r_norm = float(np.interp((1 - 1e-6) * Ntot, Nr, r))
     psi = psi_f(r) if rsf is not None else None
     return dict(r=r, A=A, X=X, lnalpha=lnalpha, Ez=Ez, Phi_e=Phi_e, Omega=Omega, psi=psi,
-                meta=dict(sigma=s0, mu=1.0, q=q, qhat=q / s0, omega=omega, M=M, Q=Q[-1], N=Ntot, QoverM=Q[-1] / M,
+                meta=dict(sigma=s0, mu=1.0, solitonic=0 if POTENTIAL == 'mini' else 1, q=q, qhat=q / s0, omega=omega, M=M, Q=Q[-1], N=Ntot, QoverM=Q[-1] / M,
                           R_wall=R_wall, r_99=r_99, r_norm=r_norm, C=M / R_wall, alpha_c=alpha[0], Wc=Y[0, 4],
                           Mhat=s0**2 * M, Nhat=s0**3 * Ntot))
 
@@ -258,7 +267,7 @@ def write_star(star, fname, extra=None):
     if extra:
         meta.update(extra)
     with open(fname, 'w') as fh:
-        fh.write('# charged solitonic boson star for SBSE (charged = 1); written by charged_bs/make_charged_id.py\n')
+        fh.write('# charged %s boson star for SBSE (charged = 1); written by charged_bs/make_charged_id.py\n' % ('mini' if POTENTIAL == 'mini' else 'solitonic'))
         for k, val in meta.items():
             fh.write('# %s = %.16g\n' % (k, val))
         if meta.get('isotropic'):
@@ -366,12 +375,16 @@ def main():
     elif a.cmd == 'write':
         fam = pickle.load(open(a.family, 'rb'))
         row = fam['rows'][a.index]
+        global POTENTIAL
+        POTENTIAL = fam.get('pot', 'solitonic')
+        if POTENTIAL == 'mini':
+            a.no_refine = True               # mini families (mini_cbs.py) are shot to machine precision; no emkg2 re-solve
         par = read_par(a.par) if os.path.exists(a.par) else {}
         R = a.R if a.R else float(par['R'])
         n = a.n if a.n else int(par['n_gridpoints'])
         if par:
             s_par = float(par.get('sigma', fam['s0']))
-            if abs(s_par - fam['s0']) > 1e-12 or par.get('solitonic', '1') != '1':
+            if POTENTIAL != 'mini' and (abs(s_par - fam['s0']) > 1e-12 or par.get('solitonic', '1') != '1'):
                 print('WARNING: BSParams.par has sigma = %s, solitonic = %s; the star has sigma0 = %g (SBSE will use the '
                       'star\'s values)' % (par.get('sigma'), par.get('solitonic'), fam['s0']))
         r_sol, Y = (row['r'], row['Y']) if a.no_refine else refine_row(fam, row)

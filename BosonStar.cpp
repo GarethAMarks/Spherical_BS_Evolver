@@ -1361,7 +1361,7 @@ void BosonStar::read_charged_data(std::string filename)
         exit(1);
     }
 
-    double sigma_file = sigma, mu_file = mu, N_file = 0., r99_file = -1.;
+    double sigma_file = sigma, mu_file = mu, N_file = 0., r99_file = -1., solitonic_file = 1.; // files without a solitonic key are solitonic
     bool iso_file = false; // file written with make_charged_id.py write --isotropic: r is the isotropic radius, X column = psi
     vector<double> r, A, X, L, E, P, W, Psi;
     string line;
@@ -1377,6 +1377,7 @@ void BosonStar::read_charged_data(std::string filename)
             {
                 if (key == "sigma") sigma_file = val;
                 else if (key == "mu") mu_file = val;
+                else if (key == "solitonic") solitonic_file = val; // 0: mini potential V = mu^2 |phi|^2
                 else if (key == "q") q_charge = val;
                 else if (key == "omega") omega = val;
                 else if (key == "M") M = val;
@@ -1409,10 +1410,11 @@ void BosonStar::read_charged_data(std::string filename)
              << "; regenerate it with make_charged_id.py for this grid" << endl;
         exit(1);
     }
-    if (std::abs(sigma_file - sigma) > 1e-12 * sigma || std::abs(mu_file - mu) > 1e-12 * mu || !solitonic || lambda != 0. || D != 4.)
+    const bool sol_file = (solitonic_file != 0.);
+    if (std::abs(sigma_file - sigma) > 1e-12 * sigma || std::abs(mu_file - mu) > 1e-12 * mu || (bool)solitonic != sol_file || lambda != 0. || D != 4.)
         cout << "WARNING: charged star data use sigma = " << sigma_file << ", mu = " << mu_file
-             << " (solitonic, lambda = 0, D = 4); overriding the BSParams.par values" << endl;
-    sigma = sigma_file; mu = mu_file; solitonic = 1; lambda = 0.; D = 4.;
+             << (sol_file ? " (solitonic" : " (mini") << ", lambda = 0, D = 4); overriding the BSParams.par values" << endl;
+    sigma = sigma_file; mu = mu_file; solitonic = sol_file; lambda = 0.; D = 4.;
     charged = true;
     if (iso_file != (bool)isotropic)
     {
