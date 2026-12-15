@@ -100,6 +100,48 @@ def potential(A, s0):
     return A**2 * (1 - 2 * A**2 / s0**2)**2
 
 
+FIXED_H = None    # set (write --fixed-step H) to integrate the constraint ODEs with fixed-step RK4: the data are then a smooth
+                  # function of the perturbation amplitude (no adaptive step decisions), needed for tuning below ~1e-12
+
+
+def _fixed_rk4(s0, q, splA, dsplA, Om_spl, ofac, psi_p, r1, y1, t_eval, h):
+    """Classical RK4 on the uniform grid r1 + k h (fields pre-evaluated at the half steps), then quintic-spline output at
+    t_eval. Same ODEs as build_star's rhs."""
+    from types import SimpleNamespace
+    K = int(np.ceil((t_eval[-1] - r1) / h)) + 3
+    rh = r1 + 0.5 * h * np.arange(2 * K + 1)
+    Ah = splA(rh); Aph = dsplA(rh)
+    Vh = potential(Ah, s0)
+    ps2 = psi_p(rh)**2 if psi_p is not None else np.zeros_like(rh)
+    ofh = np.asarray(ofac(rh), dtype=float) * np.ones_like(rh)
+    Omh = Om_spl(rh) * ofh if Om_spl is not None else None
+    Ah, Aph, Vh, ps2, ofh, rl = Ah.tolist(), Aph.tolist(), Vh.tolist(), ps2.tolist(), ofh.tolist(), rh.tolist()
+    Omh = Omh.tolist() if Omh is not None else None
+    fourpi = 4 * PI
+    def f(j, y):
+        m, L, w, Q, N = y
+        r = rl[j]; A = Ah[j]; Ap = Aph[j]
+        X2 = 1.0 / (1.0 - 2.0 * m / r); X = X2**0.5
+        Om = Omh[j] if Omh is not None else w * np.exp(-L) * ofh[j]
+        kin = Om * Om * A * A + (Ap * Ap + ps2[j]) / X2
+        rho = 0.5 * (kin + Vh[j]); p = 0.5 * (kin - Vh[j])
+        eL = np.exp(L)
+        return (fourpi * r * r * rho + Q * Q / (2 * r * r), X2 * (m + fourpi * r**3 * p - Q * Q / (2 * r)) / (r * r),
+                q * eL * X * Q / (r * r), fourpi * r * r * X * q * Om * A * A, fourpi * r * r * X * Om * A * A)
+    Y = np.empty((K + 1, 5)); y = tuple(float(v) for v in y1); Y[0] = y
+    for k in range(K):
+        j = 2 * k
+        k1 = f(j, y)
+        k2 = f(j + 1, tuple(a + 0.5 * h * b for a, b in zip(y, k1)))
+        k3 = f(j + 1, tuple(a + 0.5 * h * b for a, b in zip(y, k2)))
+        k4 = f(j + 2, tuple(a + h * b for a, b in zip(y, k3)))
+        y = tuple(a + h / 6 * (b + 2 * c + 2 * d + e) for a, b, c, d, e in zip(y, k1, k2, k3, k4))
+        Y[k + 1] = y
+    rg = r1 + h * np.arange(K + 1)
+    out = np.stack([make_interp_spline(rg, Y[:, i], k=5)(t_eval) for i in range(5)])
+    return SimpleNamespace(success=True, y=out, message='')
+
+
 def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, rsf=None, deform=None):
     """Given the solver's profile (r_sol, Y = [a, b, mt, L, wt, Qt]) return dict of node arrays for SBSE.
     A(r) is represented by an even quintic spline through the solver values; m, ln alpha, omega + q A_t, Q (and the
@@ -181,8 +223,11 @@ def build_star(s0, q, r_sol, Y, r_nodes, rtol=1e-12, max_step=0.05, pert=None, r
           w_c + 2 * PI / 3 * q * q * Om_c * A_c**2 * r1**2,
           4 * PI / 3 * q * Om_c * A_c**2 * r1**3, 4 * PI / 3 * Om_c * A_c**2 * r1**3]
     t_eval = r_nodes[r_nodes > r1]
-    sol = solve_ivp(rhs, (r1, r_nodes[-1]), y1, method='DOP853', rtol=rtol, atol=1e-14, t_eval=t_eval,
-                    max_step=max_step)
+    if FIXED_H:
+        sol = _fixed_rk4(s0, q, splA, dsplA, Om_spl, ofac, psi_p if rsf is not None else None, r1, y1, t_eval, FIXED_H)
+    else:
+        sol = solve_ivp(rhs, (r1, r_nodes[-1]), y1, method='DOP853', rtol=rtol, atol=1e-14, t_eval=t_eval,
+                        max_step=max_step)
     if not sol.success:
         raise RuntimeError(sol.message)
     nz = len(r_nodes) - len(t_eval)                 # nodes at r <= r1 (the origin)
@@ -345,6 +390,8 @@ def main():
                    help='extra Gaussian bump EPS*A(0)*exp(-(r-R0)^2/WIDTH^2), repeatable (areal r)')
     w.add_argument('--obump', type=float, nargs=3, action='append', default=[], metavar=('EPS', 'R0', 'WIDTH'),
                    help='Omega deformation Omega -> Omega (1 + EPS exp(-(r-R0)^2/WIDTH^2)), repeatable (areal r)')
+    w.add_argument('--fixed-step', type=float, default=0.0,
+                   help='integrate the constraints with fixed-step RK4 of this step (smooth in the perturbation amplitude)')
     w.add_argument('--isotropic', action='store_true',
                    help='write at isotropic-radius nodes (evolve with isotropic = 1); --rsf/--pert radii stay areal')
     a = ap.parse_args()
@@ -375,8 +422,9 @@ def main():
     elif a.cmd == 'write':
         fam = pickle.load(open(a.family, 'rb'))
         row = fam['rows'][a.index]
-        global POTENTIAL
+        global POTENTIAL, FIXED_H
         POTENTIAL = fam.get('pot', 'solitonic')
+        FIXED_H = a.fixed_step if a.fixed_step > 0 else None
         if POTENTIAL == 'mini':
             a.no_refine = True               # mini families (mini_cbs.py) are shot to machine precision; no emkg2 re-solve
         par = read_par(a.par) if os.path.exists(a.par) else {}
