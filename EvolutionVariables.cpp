@@ -2409,7 +2409,10 @@ double Spacetime::maxwell_divergence(bssn_var var, int index)
         const double zk = nonuniform_grid ? (((k == 0 && st.flip0) || (k == 1 && st.flip1)) ? -z_coord[st.J[k]] : z_coord[st.J[k]])
                                           : z + (k - kc) * h;
         const double chi_k = std::max(min_chi, deriv_vals[v_chi][k]);
-        W[k] = pow(zk, n) * sqrt(deriv_vals[v_h_zz][k] * pow(deriv_vals[v_h_ww][k], n)) * pow(chi_k, -0.5 * (n + 1.));
+        if (D == 4) // n = 2: avoid three pow() calls per stencil point (this routine dominated the charged-run cost)
+            W[k] = zk * zk * deriv_vals[v_h_ww][k] * sqrt(deriv_vals[v_h_zz][k]) / (chi_k * sqrt(chi_k));
+        else
+            W[k] = pow(zk, n) * sqrt(deriv_vals[v_h_zz][k] * pow(deriv_vals[v_h_ww][k], n)) * pow(chi_k, -0.5 * (n + 1.));
         WV[k] = W[k] * V[k];
     }
     return deriv(WV) / W[kc] * x_to_z;
