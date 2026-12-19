@@ -6,10 +6,10 @@
 #
 # Walltime 16 h so the job backfills; runs lose at most 25 t per requeue.
 # Submit from $HBH_ROOT:   sbatch code/hpc_farm/worker.slurm
-# Override the partition/account/cores at submit time, e.g.  sbatch -p cosma8-pauper -A dp128 -c 18 code/hpc_farm/worker.slurm
+# Override the partition/account/cores at submit time, e.g.  sbatch -p cosma8-pauper -A dp092 -c 18 code/hpc_farm/worker.slurm
 #SBATCH -J hbhfarm
 #SBATCH -p cosma8-serial
-#SBATCH -A dp128
+#SBATCH -A dp092
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=18
@@ -39,6 +39,6 @@ $FARM stopall
 $FARM status > logs/status_$SLURM_JOB_ID.txt 2>&1
 if [ $fails -lt 6 ] && ! $FARM alldone; then
     echo "work left: resubmitting"
-    sbatch -p $SLURM_JOB_PARTITION -A $SLURM_JOB_ACCOUNT -c $SLOTS $HBH_ROOT/code/hpc_farm/worker.slurm
+    sbatch -p $SLURM_JOB_PARTITION -c $SLOTS $HBH_ROOT/code/hpc_farm/worker.slurm
 fi
 echo "worker $SLURM_JOB_ID exits $(date)"
