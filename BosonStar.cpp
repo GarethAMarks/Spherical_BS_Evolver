@@ -1831,6 +1831,9 @@ void BosonStar::broadcast()
     bcast_vec(pert_array);
     bcast_vec(rsf_array);
     bcast_vec(radius_array);
+    bcast_vec(E_array); // charged stars: Maxwell data (re-read on rank 0 with BS_resolution_factor > 1)
+    bcast_vec(Phi_e_array);
+    bcast_vec(Omega_array);
 #endif
 }
 
