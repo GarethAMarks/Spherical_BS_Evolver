@@ -4,6 +4,7 @@
 # stops its runs (they restart from their last checkpoint, at most 25 t lost) and resubmits itself while any
 # campaign still has work. --dependency=singleton keeps a single worker alive at a time.
 #
+# Walltime 16 h so the job backfills; runs lose at most 25 t per requeue.
 # Submit from $HBH_ROOT:   sbatch code/hpc_farm/worker.slurm
 # Override the partition/account/cores at submit time, e.g.  sbatch -p cosma8-pauper -A dp128 -c 18 code/hpc_farm/worker.slurm
 #SBATCH -J hbhfarm
@@ -12,7 +13,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=18
-#SBATCH --time=72:00:00
+#SBATCH --time=16:00:00
 #SBATCH --signal=B:USR1@900
 #SBATCH --dependency=singleton
 #SBATCH -o logs/worker_%j.out
