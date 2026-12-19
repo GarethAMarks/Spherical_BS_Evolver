@@ -1,0 +1,28 @@
+{
+ "template": "template_q4.par",
+ "pulse": [
+  30,
+  1.5
+ ],
+ "R_collapse": 5.5,
+ "post_collapse": 300,
+ "outer_rmin": 5.0,
+ "t_settle": 8000,
+ "settle_tol": 0.0003,
+ "t_max": 15000,
+ "per_gen": 3,
+ "tol": 0.0002,
+ "max_gen": 6,
+ "name": "q4_Q6.3",
+ "type": "bisect",
+ "model": "models/hbh_0.08_4_2.5_0.82819_K1.pkl",
+ "cal_c": 1055.0,
+ "cal_off": -0.05947,
+ "bracket": [
+  0.0005,
+  0.0033
+ ],
+ "par": {
+  "cn_zmin": 0.13
+ }
+}
