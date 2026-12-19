@@ -32,5 +32,5 @@
 	obj/*
 	update_boundaries
 	*.dat
-	BosonStarStability.o
-	obj/
+BosonStarStability.o
+obj/
