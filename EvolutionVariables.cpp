@@ -861,6 +861,8 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
     // of the initial data); E^z ~ Q / r^2, so p = D - 2 keeps a static Coulomb field (and hence the total charge) exactly.
     if (charged)
         N.em = (EMF){p_matter, D - 2., p_matter};
+    if (charged)
+        asymp_state.em.Phi_e = Phi_e_inf; // 0 in the Phi(inf) = 0 gauge of star data
 
     //outermost 5 active gridpoints
     State& s1 = slice_ptr->states2[last_active_j - 4 * res_fac];
@@ -1096,7 +1098,7 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
             phi_interp = s_phi_iso(z);
             states2[j].csf.phi_re = A_interp;
             states2[j].csf.phi_im = 0.;
-            states2[j].bssn.alpha = exp(phi_interp);
+            states2[j].bssn.alpha = boson_star.lapse_linear ? phi_interp : exp(phi_interp);
             states2[j].bssn.beta = 0.;
         }
         else
@@ -1105,7 +1107,7 @@ void BSSNSlice::read_BS_data (BosonStar& boson_star, int BS_resolution_factor, b
             phi_interp = s_phi(z);
             states2[j].csf.phi_re = A_interp;
             states2[j].csf.phi_im = 0.;
-            states2[j].bssn.alpha = exp(phi_interp);
+            states2[j].bssn.alpha = boson_star.lapse_linear ? phi_interp : exp(phi_interp);
             states2[j].bssn.beta = 0.;
         }
 
@@ -2141,16 +2143,24 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
     
         //Gauge variable update using moving puncture evolution, unless evolve_shift is off in which case do not update beta
         double f = (shock_gauge) ? (1. + shock_fac / (alpha * alpha) ): (one_log_fac/ alpha); //bona-masso f
-        rhs.states2[j].bssn.alpha = beta * d_z_alpha - f * (alpha * alpha) * K;
+        (void)f; // f alpha^2 written out so that alpha = 0 (a Killing lapse through a throat) gives no 0 * inf
+        rhs.states2[j].bssn.alpha = beta * d_z_alpha - ((shock_gauge) ? (alpha * alpha + shock_fac) : (one_log_fac * alpha)) * K;
+        if (lapse_freeze_z > 0.)
+            rhs.states2[j].bssn.alpha *= 0.5 * (1. + tanh((z - lapse_freeze_z) / (0.1 * lapse_freeze_z)));
         double gamma_eff = gamma_fac;
         if (constraint_preserving_BCs && shift_taper_frac > 0.)
             gamma_eff *= shift_taper_w[j];
+        if (shift_zmax > 0.)
+            gamma_eff *= 0.5 * (1. - tanh((z - shift_zmax) / (0.05 * shift_zmax)));
         //optional shift-independent damping of the Gamma^z constraint G = Gamma^z - Gamma^z(h) (the sigma_BSSN term vanishes for beta = 0)
         if (gamma_damp > 0. && (gamma_damp_zmax <= 0. || z < gamma_damp_zmax))
             rhs.states2[j].bssn.c_chris_Z -= gamma_damp * (c_chris_Z - inv_hzz * chris_Zzz[j] - n * inv_hww * chris_Zww[j])
                                              * ((gamma_damp_zmax > 0.) ? 0.5 * (1. - tanh((z - 0.8 * gamma_damp_zmax) / (0.05 * gamma_damp_zmax))) : 1.);
         const double c_chris_Z_target = (shift_gamma_subtract && !c_chris_Z0.empty()) ? c_chris_Z0[j] : 0.;
-        rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + gamma_eff * (c_chris_Z - c_chris_Z_target) - eta * beta): 0.;
+        double shift_F = 1.;
+        if (shift_speed_pow > 0.)
+            shift_F = pow(std::max(alpha * alpha * chi, 1e-300), shift_speed_pow);
+        rhs.states2[j].bssn.beta =  (evolve_shift)? (beta * d_z_beta + shift_F * (gamma_eff * (c_chris_Z - c_chris_Z_target) - eta * beta)): 0.;
        
         // ComplexScalarField RHS for matter variables (uses internal origin regularization and geometric couplings)
         CSF d_z_csf{d_z_phi_re, d_z_phi_im, d_z(v_K_phi_re, j), d_z(v_K_phi_im, j)};
@@ -2263,6 +2273,15 @@ void Spacetime::slice_rhs_into(BSSNSlice* slice_ptr, BSSNSlice& rhs, int skipped
         // last point) the truncated operator is not dissipative and drives a slow global Theta / K mode in CCZ4.
         if ((damping_factor != 0. || (charged && em_damping_factor > 0.) || (use_CCZ4 && theta_damping_factor > 0.) || (add_real_field && rsf_damping_factor > 0.)) && j <= last_active_j - std::max(3, KO_outer_cutoff) * res_fac_outer)
             apply_damping_at_point(j, slice_ptr, rhs.states2, rhs.theta);
+
+        // frozen black-hole interior: no evolution at z < freeze_z (smoothly switched on outside it)
+        if (freeze_z > 0.)
+        {
+            const double zf = zpos(j);
+            const double w = 0.5 * (1. + tanh((zf - freeze_z) / (0.1 * freeze_z)));
+            rhs.states2[j] = w * rhs.states2[j];
+            if (use_CCZ4) rhs.theta[j] *= w;
+        }
     }
 
     //apply Sommerfeld boundary conditions at outer boundary
@@ -2746,7 +2765,7 @@ void Spacetime::compute_diagnostics (BSSNSlice* slice_ptr)
             Gauss[j] = chsf_model.gauss(slice_ptr->states2[j].csf, maxwell_divergence(v_E_z, j));
         }
 
-        double start_val = (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.);
+        double start_val = std::max(std::max(cn_zmin, (cn_ah_fac > 0. && ah_radius > 0.) ? cn_ah_fac * ah_radius : 0.), (make_tangherlini ? pow(0.5, 1. / (D - 3.)) : 0.));
         double end_val = R * (only_BS_violation ? (r_99 / R) : 0.9);
         if (nonuniform_grid && !only_BS_violation) //R is the computational extent: use the physical outer radius
             end_val = 0.9 * z_coord[n_gridpoints - 1];
@@ -3024,6 +3043,12 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "rsf_ko_zmax = ", rsf_ko_zmax, quiet);
         fill_parameter(current_line, "k1_outer = ", k1_outer, quiet);
         fill_parameter(current_line, "k1_outer_zmin = ", k1_outer_zmin, quiet);
+        fill_parameter(current_line, "shift_zmax = ", shift_zmax, quiet);
+        fill_parameter(current_line, "shift_speed_pow = ", shift_speed_pow, quiet);
+        fill_parameter(current_line, "cn_zmin = ", cn_zmin, quiet);
+        fill_parameter(current_line, "cn_ah_fac = ", cn_ah_fac, quiet);
+        fill_parameter(current_line, "lapse_freeze_z = ", lapse_freeze_z, quiet);
+        fill_parameter(current_line, "freeze_z = ", freeze_z, quiet);
         fill_parameter(current_line, "gamma_damp = ", gamma_damp, quiet);
         fill_parameter(current_line, "gamma_damp_zmax = ", gamma_damp_zmax, quiet);
         fill_parameter(current_line, "critical_state = ", critical_state, quiet);
@@ -4073,6 +4098,7 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
     BS_perturbed = boson_star.perturb;
     charged = boson_star.charged;
     q_charge = boson_star.q_charge;
+    Phi_e_inf = boson_star.Phi_e_inf;
     chsf_model.q = q_charge;
 
     if (!skip_read)
@@ -4334,9 +4360,21 @@ void Spacetime::initialize(BosonStar& boson_star, bool skip_read)
         bss_mpi::bcast_doubles(&rho_e_c, 1);
         rho_e0_init = (rho_e_c > 0.) ? rho_e_c : 1.;
     }
+    if (cn_zmin > 0.) // black-hole slice: normalise by the maxima outside the excluded interior
+    {
+        double rmax_loc = 0., remax_loc = 0.;
+        for (int j = owned_begin(); j < owned_end(); j++)
+        {
+            if (zpos(j) < cn_zmin || (j < (int)active_points.size() && !active_points[j])) continue;
+            rmax_loc = std::max(rmax_loc, std::abs(rho[j]));
+            if (charged) remax_loc = std::max(remax_loc, std::abs(chsf_model.charge_density(slices[0].states2[j].csf)));
+        }
+        rho0_init = bss_mpi::max(rmax_loc);
+        if (charged) rho_e0_init = std::max(bss_mpi::max(remax_loc), 1e-300);
+    }
     //no boson star: the central density of a real-field pulse vanishes like z^2 at the first gridpoint, so normalise the
     //constraint norms by the peak initial density instead
-    if (!charged && boson_star.A_central == 0. && !make_tangherlini)
+    else if (!charged && boson_star.A_central == 0. && !make_tangherlini)
     {
         double rho_max = 0.;
         for (int j = owned_begin(); j < owned_end(); j++)
@@ -4413,7 +4451,7 @@ void Spacetime::evolve()
         num_timesteps = std::numeric_limits<int>::max();
     }
     double t_run = start_time; //running time when cfl_dt is on
-    int last_checkpoint_time = 0;
+    int last_checkpoint_time = start_time; // do not overwrite the checkpoint a run restarts from
     int last_dump_time = 0;
     double super_detect_time = -1.0; //time at which supercriticality was first detected; -1 means not yet detected
     super_ah_radius = 0.0;

@@ -1,0 +1,74 @@
+{
+ "template": "template_q4.par",
+ "pulse": [
+  30,
+  1.5
+ ],
+ "R_collapse": 5.5,
+ "post_collapse": 600,
+ "outer_rmin": 5.0,
+ "t_settle": 5000,
+ "settle_tol": 0.0003,
+ "t_max": 15000,
+ "per_gen": 3,
+ "tol": 0.0002,
+ "max_gen": 6,
+ "name": "q4_Q6.45_res",
+ "type": "list",
+ "model": "models/hbh_0.08_4_2.5_0.81671_K1.pkl",
+ "cal_c": 1042.5,
+ "cal_off": -0.0752,
+ "par": {
+  "cn_zmin": 0.13
+ },
+ "list": [
+  {
+   "tag": "M004",
+   "p": 0.008716,
+   "par": {
+    "n_gridpoints": 100001,
+    "refinement_points": "600 1200 2400 4800 24000 48000 96000"
+   }
+  },
+  {
+   "tag": "M001",
+   "p": 0.00855,
+   "par": {
+    "n_gridpoints": 100001,
+    "refinement_points": "600 1200 2400 4800 24000 48000 96000"
+   }
+  },
+  {
+   "tag": "M0003",
+   "p": 0.0085103,
+   "par": {
+    "n_gridpoints": 100001,
+    "refinement_points": "600 1200 2400 4800 24000 48000 96000"
+   }
+  },
+  {
+   "tag": "F004",
+   "p": 0.008716,
+   "par": {
+    "n_gridpoints": 150001,
+    "refinement_points": "800 1600 3200 6400 32000 64000 128000"
+   }
+  },
+  {
+   "tag": "F001",
+   "p": 0.00855,
+   "par": {
+    "n_gridpoints": 150001,
+    "refinement_points": "800 1600 3200 6400 32000 64000 128000"
+   }
+  },
+  {
+   "tag": "F0003",
+   "p": 0.0085103,
+   "par": {
+    "n_gridpoints": 150001,
+    "refinement_points": "800 1600 3200 6400 32000 64000 128000"
+   }
+  }
+ ]
+}

@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Task farm for SBSE hairy-black-hole (HBH) collapse runs on a Slurm cluster.
+
+One worker job (hpc_farm/worker.slurm) holds a set of cores and calls `farm.py tick` every few minutes.
+Each tick:
+  1. checks every RUNNING run (process alive? collapsed? settled? out of time?) and stops decided runs;
+  2. updates every campaign (bisection brackets, new generations of runs);
+  3. starts READY runs on free cores, restarting from the newest checkpoint where one exists.
+State lives on disk only: campaigns/<name>.json and runs/<run>/state.json, so a worker can die at any time.
+
+Layout under $HBH_ROOT:  code/ (this repository), campaigns/, runs/, logs/.
+
+Commands:
+  farm.py new-campaign SPEC.json      create a campaign (and its first runs) from a spec file
+  farm.py tick --slots N              one scheduling cycle (used by the worker)
+  farm.py stopall                     kill this node's runs and mark them READY (end of a job)
+  farm.py reset                       mark every RUNNING run READY (start of a new job)
+  farm.py alldone                     exit 0 when no campaign has work left
+  farm.py status                      print campaigns and runs
+  farm.py classify RUNDIR             print the classifier's view of one run directory (testing)
+"""
+import json, os, sys, glob, re, time, signal, subprocess, socket, math, fcntl, shutil
+import numpy as np
+
+CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))          # repository root
+ROOT = os.environ.get('HBH_ROOT', os.path.dirname(CODE))
+RUNS, CAMPS, LOGS = (os.path.join(ROOT, d) for d in ('runs', 'campaigns', 'logs'))
+BIN = os.environ.get('SBSE_BIN', os.path.join(CODE, 'BosonStarStability.o'))
+HBH_ID = os.path.join(CODE, 'charged_bs', 'hairy', 'hbh_id.py')
+FARM = os.path.dirname(os.path.abspath(__file__))
+
+# ---------------------------------------------------------------- small helpers
+def log(msg):
+    os.makedirs(LOGS, exist_ok=True)
+    line = time.strftime('%Y-%m-%d %H:%M:%S ') + msg
+    print(line, flush=True)
+    with open(os.path.join(LOGS, 'farm.log'), 'a') as f: f.write(line + '\n')
+
+def jload(p, default=None):
+    try:
+        with open(p) as f: return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+def jsave(p, obj):
+    tmp = p + '.tmp'
+    with open(tmp, 'w') as f: json.dump(obj, f, indent=1)
+    os.replace(tmp, p)
+
+def set_par(path, key, val):
+    lines = open(path).read().splitlines()
+    out, done = [], False
+    for l in lines:
+        if re.match(r'^%s\s*=' % re.escape(key), l): out.append('%s = %s' % (key, val)); done = True
+        else: out.append(l)
+    if not done: out.append('%s = %s' % (key, val))
+    open(path, 'w').write('\n'.join(out) + '\n')
+
+def get_par(path, key):
+    for l in open(path):
+        m = re.match(r'^%s\s*=\s*(\S.*?)\s*(#.*)?$' % re.escape(key), l)
+        if m: return m.group(1)
+    return None
+
+def alive(pid):
+    try: os.kill(pid, 0); return True
+    except (ProcessLookupError, TypeError): return False
+    except PermissionError: return True
+
+# ---------------------------------------------------------------- reading run output
+CN_T, CN_QAH, CN_RAH, CN_Q3, CN_M3 = 0, 23, 24, 31, 33     # 0-based columns of constraint_norms.dat
+
+def read_cn(run):
+    """Stitch cn_part*.dat (saved at each restart) and constraint_norms.dat into one time series."""
+    parts = sorted(glob.glob(os.path.join(run, 'cn_part*.dat')), key=lambda f: int(re.findall(r'cn_part(\d+)', f)[0]))
+    parts.append(os.path.join(run, 'constraint_norms.dat'))
+    blocks = []
+    for p in parts:
+        try: a = np.loadtxt(p, comments='#', ndmin=2)
+        except (OSError, ValueError): continue
+        if a.size and a.shape[1] > CN_M3: blocks.append(a)
+    if not blocks: return None
+    out = blocks[0]
+    for b in blocks[1:]:
+        out = np.vstack([out[out[:, 0] < b[0, 0]], b])                  # later restart wins from its start time
+    return out
+
+def measure_d(cn, t0=300., t1=1000.):
+    """d = M(z3) - Q(z3), window mean after the pulse has been absorbed (it jumps until t~250)."""
+    if cn is None or cn[-1, 0] < t1: return None
+    m = (cn[:, 0] >= t0) & (cn[:, 0] <= t1)
+    return float(np.mean(cn[m, CN_M3] - cn[m, CN_Q3]))
+
+def theta_profile(fn, zmax=60.):
+    d = np.loadtxt(fn, usecols=range(7)); z, chi, hzz, hww, Azz, Aww, K = d.T
+    m = (z > 0) & (z < zmax); z, chi, hzz, hww, Azz, Aww, K = [a[m] for a in (z, chi, hzz, hww, Azz, Aww, K)]
+    th = np.sqrt(chi / hzz) * (1 / z + 0.5 * (np.gradient(hww, z) - hww * np.gradient(chi, z) / chi) / hww) - (Aww + K * hww / 3) / hww
+    R = np.sqrt(hww / chi) * z
+    return th, R
+
+def update_outer(run, rmin, keep_every=500):
+    """Min of R*theta_+ for rmin < R < 40 from each SliceData_T.dat dump; stored in outer.json. Dumps whose T is
+    not a multiple of keep_every are deleted once read (they are 1-3 MB each and written every 50 t)."""
+    p = os.path.join(run, 'outer.json'); ser = jload(p, {})
+    for f in glob.glob(os.path.join(run, 'SliceData_*.dat')):
+        T = int(re.findall(r'SliceData_(\d+)\.dat', f)[0])
+        if str(T) not in ser:
+            try:
+                th, R = theta_profile(f); x = R * th; m = (R > rmin) & (R < 40)
+                if not m.any(): continue
+                ser[str(T)] = float(np.min(x[m]))
+            except Exception:
+                continue                                                 # dump still being written
+        if T % keep_every and str(T) in ser:
+            try: os.remove(f); os.remove(f.replace('SliceData_', 'Diagnostics_'))
+            except FileNotFoundError: pass
+    jsave(p, ser)
+    ts = sorted(int(k) for k in ser)
+    return np.array(ts, float), np.array([ser[str(t)] for t in ts])
+
+def classify(run, c):
+    """Returns (verdict, info). verdict: 'collapsed' (and the post-collapse time is done), 'collapsing'
+    (horizon jumped, still running for the endpoint), 'settled', 'timeout', 'failed' or 'running'.
+      collapse : apparent-horizon areal radius above c['R_collapse'] (the bald RN radius is ~6.3-6.7 at qhat 4,
+                 against R_AH <= 4.3 on the critical plateau);
+      settled  : no collapse by c['t_settle'], and the outer expansion min(R theta) (from SliceData dumps) has
+                 decrements per 250 t shrinking over the last 4 intervals, the last below c['settle_tol'].
+                 (An R_AH plateau alone is not a settling test: near threshold the outer horizon forms at the
+                 hair shell while R_AH is frozen.)"""
+    cn = read_cn(run)
+    info = {}
+    if cn is None: return 'running', info
+    t = cn[:, 0]; R = cn[:, CN_RAH]
+    info['t'] = float(t[-1]); info['R_AH'] = float(R[-1])
+    if not np.all(np.isfinite(cn[-50:, 1])): return 'failed', info
+    d = measure_d(cn)
+    if d is not None: info['d'] = d
+    big = np.where((t > 100) & (R > c['R_collapse']))[0]
+    if len(big):
+        tc = float(t[big[0]]); info['t_collapse'] = tc
+        info['R_AH_final'] = float(R[-1]); info['Q_AH_final'] = float(cn[-1, CN_QAH])
+        info['e_final'] = (R[-1] - cn[-1, CN_QAH]) ** 2 / (2 * R[-1])  # M_AH - Q_AH of the RN horizon
+        return ('collapsed' if t[-1] >= tc + c['post_collapse'] else 'collapsing'), info
+    ts, xs = update_outer(run, c['outer_rmin'])
+    sel = (ts % 250 == 0) & (ts > 0)
+    ts, xs = ts[sel], xs[sel]
+    if len(xs) >= 6:
+        dx = np.abs(np.diff(xs))[-4:]
+        info['outer_last'] = float(xs[-1]); info['outer_dx'] = [float(v) for v in dx]
+        if t[-1] >= c['t_settle'] and np.all(np.diff(dx) < 0) and dx[-1] < c['settle_tol']:
+            return 'settled', info
+    if t[-1] >= c['t_max']: return 'timeout', info
+    return 'running', info
+
+# ---------------------------------------------------------------- runs
+def run_dir(name): return os.path.join(RUNS, name)
+
+def make_run(c, name, p, extra_par=None):
+    """Create a run folder: parameter file from the campaign template, initial data from hbh_id.py."""
+    d = run_dir(name)
+    if os.path.exists(d): raise RuntimeError('run exists: ' + d)
+    os.makedirs(d)
+    par = os.path.join(d, 'BSParams.par')
+    shutil.copy(os.path.join(FARM, c['template']), par)
+    for k, v in {**c.get('par', {}), **(extra_par or {})}.items(): set_par(par, k, v)
+    R, n = get_par(par, 'R'), get_par(par, 'n_gridpoints')
+    r0, sig = c['pulse']
+    cmd = [sys.executable, HBH_ID, os.path.join(FARM, c['model']), '--R', R, '--n', n, '--rsf', '%.10g' % p, str(r0), str(sig)]
+    with open(os.path.join(d, 'id.log'), 'w') as f:
+        rc = subprocess.call(cmd, cwd=d, stdout=f, stderr=subprocess.STDOUT)
+    st = {'status': 'READY' if rc == 0 else 'FAILED', 'campaign': c['name'], 'p': p, 'created': time.time()}
+    if rc: st['error'] = 'hbh_id.py failed (id.log)'
+    jsave(os.path.join(d, 'state.json'), st)
+    log('created %s p=%.10g%s' % (name, p, '' if rc == 0 else ' (ID FAILED)'))
+    return st
+
+def start_run(name):
+    d = run_dir(name); st = jload(os.path.join(d, 'state.json'))
+    par = os.path.join(d, 'BSParams.par')
+    cks = sorted(int(re.findall(r'checkpoint(\d+)\.dat', f)[0]) for f in glob.glob(os.path.join(d, 'checkpoint*.dat')))
+    t0 = cks[-1] if cks else 0
+    if os.path.exists(os.path.join(d, 'constraint_norms.dat')):            # a restart overwrites it: keep the old one
+        k = len(glob.glob(os.path.join(d, 'cn_part*.dat')))
+        os.replace(os.path.join(d, 'constraint_norms.dat'), os.path.join(d, 'cn_part%d.dat' % k))
+    set_par(par, 'start_time', t0)
+    out = open(os.path.join(d, 'out.log'), 'a')
+    pr = subprocess.Popen([BIN], cwd=d, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    st.update(status='RUNNING', pid=pr.pid, host=socket.gethostname(), job=os.environ.get('SLURM_JOB_ID'),
+              started=time.time(), start_time=t0, restarts=st.get('restarts', -1) + 1)
+    jsave(os.path.join(d, 'state.json'), st)
+    log('started %s from t=%d (pid %d)' % (name, t0, pr.pid))
+
+def stop_run(name, status, extra=None):
+    d = run_dir(name); st = jload(os.path.join(d, 'state.json'))
+    if st.get('pid') and st.get('host') == socket.gethostname() and alive(st['pid']):
+        try: os.killpg(st['pid'], signal.SIGTERM)
+        except ProcessLookupError: pass
+        time.sleep(1)
+        if alive(st['pid']):
+            try: os.killpg(st['pid'], signal.SIGKILL)
+            except ProcessLookupError: pass
+    st['status'] = status; st.pop('pid', None)
+    if extra: st.update(extra)
+    jsave(os.path.join(d, 'state.json'), st)
+    prune_checkpoints(d, final=status == 'DONE')
+
+def prune_checkpoints(d, final=False):
+    """Keep the newest two checkpoints and every multiple of 500 (for later straddle blends)."""
+    cks = sorted(glob.glob(os.path.join(d, 'checkpoint*.dat')), key=lambda f: int(re.findall(r'checkpoint(\d+)', f)[0]))
+    for f in cks[:-1 if final else -2]:
+        if int(re.findall(r'checkpoint(\d+)', f)[0]) % 500: os.remove(f)
+
+# ---------------------------------------------------------------- campaigns
+def camp_path(name): return os.path.join(CAMPS, name + '.json')
+def all_camps(): return [jload(f) for f in sorted(glob.glob(os.path.join(CAMPS, '*.json')))]
+
+def d_to_p(c, d):
+    """Pulse amplitude for a target d = M_in - Q, from d = cal_c p^2 + cal_off (cal_off refined from measured runs)."""
+    v = (d - c['cal_off']) / c['cal_c']
+    if v <= 0: raise ValueError('target d below the unperturbed value')
+    return math.sqrt(v)
+
+def new_generation(c):
+    lo, hi = c['bracket']; k = c.get('per_gen', 3)
+    g = c.get('gen', 0) + 1; c['gen'] = g
+    for i in range(1, k + 1):
+        d = lo + (hi - lo) * i / (k + 1); p = d_to_p(c, d)
+        name = '%s_g%d_%d' % (c['name'], g, i)
+        make_run(c, name, p); c['runs'].append({'name': name, 'gen': g, 'd_target': d, 'p': p})
+    log('%s: generation %d, bracket (%.6f, %.6f)' % (c['name'], g, lo, hi))
+
+def update_campaign(c):
+    if c.get('done'): return
+    recs = c['runs']
+    for r in recs:                                                       # copy run outcomes into the campaign
+        st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
+        for k in ('status', 'outcome', 'd', 't_collapse', 'e_final', 't_end'):
+            if k in st: r[k] = st[k]
+    meas = [r for r in recs if r.get('d') is not None and r.get('p')]
+    if len(meas) >= 2:                                                   # refine the calibration offset
+        c['cal_off'] = float(np.mean([r['d'] - c['cal_c'] * r['p'] ** 2 for r in meas]))
+    if c['type'] == 'list':
+        if all(r.get('status') in ('DONE', 'FAILED') for r in recs): c['done'] = True; log('%s: all runs finished' % c['name'])
+        return
+    # bisection
+    cur = [r for r in recs if r['gen'] == c['gen']]
+    if not all(r.get('status') in ('DONE', 'FAILED') for r in cur): return
+    lo, hi = c['bracket']
+    for r in cur:
+        d = r.get('d', r['d_target'])
+        if r.get('outcome') == 'settled' and d > lo: lo = d
+        if r.get('outcome') == 'collapsed' and d < hi: hi = d
+    if lo >= hi:
+        c['done'] = True; c['note'] = 'inconsistent outcomes (settled above collapsed): check by hand'
+        log('%s: STOPPED, %s' % (c['name'], c['note'])); return
+    c['bracket'] = [lo, hi]
+    c.setdefault('history', []).append({'gen': c['gen'], 'bracket': [lo, hi]})
+    undecided = [r for r in cur if r.get('outcome') not in ('settled', 'collapsed')]
+    if undecided:
+        c['done'] = True; c['note'] = 'undecided runs in generation %d: check by hand' % c['gen']
+        log('%s: STOPPED, %s' % (c['name'], c['note'])); return
+    if hi - lo <= c['tol'] or c['gen'] >= c.get('max_gen', 6):
+        c['done'] = True; log('%s: DONE, threshold d* in (%.6f, %.6f)' % (c['name'], lo, hi)); return
+    new_generation(c)
+
+def new_campaign(spec_file):
+    c = jload(spec_file); c.setdefault('runs', []); c['gen'] = 0
+    os.makedirs(CAMPS, exist_ok=True); os.makedirs(RUNS, exist_ok=True)
+    if os.path.exists(camp_path(c['name'])): sys.exit('campaign exists: ' + c['name'])
+    if c['type'] == 'bisect':
+        new_generation(c)
+    else:
+        for i, r in enumerate(c['list']):
+            name = '%s_%s' % (c['name'], r['tag'])
+            p = r['p'] if 'p' in r else d_to_p(c, r['d'])
+            make_run(c, name, p, r.get('par')); c['runs'].append({'name': name, 'gen': 0, 'p': p, 'd_target': r.get('d')})
+    jsave(camp_path(c['name']), c)
+
+# ---------------------------------------------------------------- commands
+class Lock:
+    def __enter__(self):
+        os.makedirs(ROOT, exist_ok=True); self.f = open(os.path.join(ROOT, '.farm.lock'), 'w')
+        fcntl.flock(self.f, fcntl.LOCK_EX); return self
+    def __exit__(self, *a): fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
+
+def tick(slots):
+    with Lock():
+        camps = {c['name']: c for c in all_camps()}
+        host = socket.gethostname(); running = 0
+        for c in camps.values():
+            for r in c['runs']:
+                d = run_dir(r['name']); st = jload(os.path.join(d, 'state.json'), {})
+                if st.get('status') != 'RUNNING': continue
+                if st.get('host') != host: continue                     # another node's run (should not happen)
+                v, info = classify(d, c)
+                if v in ('collapsed', 'settled', 'timeout', 'failed'):
+                    stop_run(r['name'], 'DONE' if v != 'failed' else 'FAILED',
+                             dict(outcome=v, t_end=info.get('t'), **{k: info[k] for k in info if k != 't'}))
+                    log('%s: %s %s' % (r['name'], v, json.dumps(info)))
+                elif not alive(st['pid']):
+                    st['status'] = 'READY'; st['deaths'] = st.get('deaths', 0) + 1
+                    if st['deaths'] > 5: st['status'] = 'FAILED'; st['error'] = 'process died 6 times (out.log)'
+                    st.pop('pid', None); jsave(os.path.join(d, 'state.json'), st)
+                    log('%s: process ended at t=%s, now %s' % (r['name'], info.get('t'), st['status']))
+                else:
+                    running += 1
+                    if info.get('d') is not None and 'd' not in st:
+                        st['d'] = info['d']; jsave(os.path.join(d, 'state.json'), st)
+                    prune_checkpoints(d)
+        for c in camps.values():
+            update_campaign(c); jsave(camp_path(c['name']), c)
+        free = slots - running
+        for c in camps.values():
+            for r in c['runs']:
+                if free <= 0: break
+                st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
+                if st.get('status') == 'READY': start_run(r['name']); free -= 1
+
+def stopall():
+    with Lock():
+        for c in all_camps():
+            for r in c['runs']:
+                st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
+                if st.get('status') == 'RUNNING' and st.get('host') == socket.gethostname():
+                    stop_run(r['name'], 'READY'); log('%s: stopped for requeue' % r['name'])
+
+def reset():
+    with Lock():
+        for c in all_camps():
+            for r in c['runs']:
+                p = os.path.join(run_dir(r['name']), 'state.json'); st = jload(p, {})
+                if st.get('status') == 'RUNNING' and not (st.get('host') == socket.gethostname() and alive(st.get('pid'))):
+                    st['status'] = 'READY'; st.pop('pid', None); jsave(p, st)
+
+def alldone():
+    for c in all_camps():
+        if not c.get('done'): return False
+    return True
+
+def status():
+    for c in all_camps():
+        print('== %s (%s) %s%s' % (c['name'], c['type'], 'DONE ' if c.get('done') else '',
+                                    'bracket (%.6f, %.6f)' % tuple(c['bracket']) if c['type'] == 'bisect' else ''))
+        if c.get('note'): print('   note:', c['note'])
+        for r in c['runs']:
+            st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
+            cn = read_cn(run_dir(r['name']))
+            t = '%8.1f' % cn[-1, 0] if cn is not None else '       -'
+            R = '%6.3f' % cn[-1, CN_RAH] if cn is not None else '     -'
+            d = st.get('d'); d = '%+.6f' % d if d is not None else '   ?     '
+            print('   %-24s %-8s t %s R_AH %s d %s %s' % (r['name'], st.get('status'), t, R, d, st.get('outcome', '')))
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    if not a: sys.exit(__doc__)
+    cmd = a[0]
+    if cmd == 'new-campaign': new_campaign(a[1])
+    elif cmd == 'tick': tick(int(a[a.index('--slots') + 1]) if '--slots' in a else 1)
+    elif cmd == 'stopall': stopall()
+    elif cmd == 'reset': reset()
+    elif cmd == 'alldone': sys.exit(0 if alldone() else 1)
+    elif cmd == 'status': status()
+    elif cmd == 'classify':
+        c = json.loads(a[2]) if len(a) > 2 else {}
+        dflt = dict(R_collapse=5.5, post_collapse=300, outer_rmin=5.0, t_settle=5000, settle_tol=3e-4, t_max=12000)
+        print(classify(os.path.abspath(a[1]), {**dflt, **c}))
+    else: sys.exit(__doc__)
