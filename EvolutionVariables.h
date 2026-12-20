@@ -509,6 +509,7 @@ class Spacetime
         double gamma_fac; //factor on gamma in the gamma-driver condition; usually 0.75
         double damping_factor; //multiplier for kreiss-oliger damping
         double em_damping_factor = -1.; //KO multiplier for the Maxwell variables only (< 0: use damping_factor)
+        int em_cpbc = 0; //Maxwell outer BCs (needs constraint_preserving_BCs): 0 Sommerfeld on A_z, E^z, Phi_e; 1 E^z by its own (zero-speed) equation, Sommerfeld on A_z, Phi_e; 2 as 1 + Sommerfeld only on the incoming Lorenz-gauge characteristic Phi_e - sqrt(gamma^zz) A_z
         bool em_damp_E = 1; //if 0, the Maxwell KO acts on A_z and Phi_e only (E^z is left undissipated so Gauss is not degraded)
         int write_interval;
         int write_CN_interval;
@@ -587,6 +588,7 @@ class Spacetime
 
         // Apply Sommerfeld-like outer boundary conditions to rhs
         void sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slice_ptr);
+        void maxwell_cpbc(BSSNSlice& rhs, int res_fac, BSSNSlice* slice_ptr, const EMF em_interior_rhs[2]);
 
         double ah_indicator_at(const BSSNSlice* slice_ptr, int j); // Helper for AH search.
         double ah_radius; //stores radius of apparent horizon when found

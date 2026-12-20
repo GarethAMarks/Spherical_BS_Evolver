@@ -828,6 +828,14 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
             cpbc_interior_theta_rhs[1] = rhs.theta[last_active_j];
         }
     }
+    // Maxwell interior (one-sided) RHS at the two outer points, kept by em_cpbc > 0
+    const bool use_em_cpbc = charged && constraint_preserving_BCs && em_cpbc > 0;
+    EMF em_interior_rhs[2];
+    if (use_em_cpbc)
+    {
+        em_interior_rhs[0] = rhs.states2[last_active_j - res_fac].em;
+        em_interior_rhs[1] = rhs.states2[last_active_j].em;
+    }
 
     // asymptotic states and their derivatives where relevant
     State asymp_state{}; // matter part zero by default
@@ -945,6 +953,60 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
     // constraint-preserving BCs overwrite all BSSN / CCZ4 variables at the outer points (matter keeps Sommerfeld)
     if (constraint_preserving_BCs)
         constraint_preserving_BC(rhs, res_fac, slice_ptr, cpbc_interior_rhs, cpbc_interior_theta_rhs);
+
+    if (use_em_cpbc)
+        maxwell_cpbc(rhs, res_fac, slice_ptr, em_interior_rhs);
+}
+
+// Constraint-preserving outer BCs for the Maxwell field (charged = 1, em_cpbc > 0; derivation in charged_bs/maxwell_cpbc.md).
+// In spherical symmetry B = 0, so with zero shift E^z obeys an ODE at each point,
+//   d_t E^z = alpha K E^z - 4 pi alpha J^z   (+ beta d_z E^z - E^z d_z beta),
+// i.e. E^z is a zero-speed field and needs no boundary data; the Gauss constraint G = D_i E^i - 4 pi rho_e then obeys
+// d_t G = alpha K G (+ beta d_z G) pointwise, so it has no incoming mode either. Evolving E^z with its own equation at
+// the outer points therefore preserves G there, whereas the Sommerfeld condition d_t E^z = -(d_z E^z + 2 E^z / z), which is
+// -(flat-space Gauss), drives E^z towards d_z(z^2 E^z) = 0 instead of d_z(z^2 sqrt(gamma) E^z) = 0.
+// (A_z, Phi_e) in Lorenz gauge carry no constraint (the Lorenz condition is the Phi_e equation). Principal part with zero
+// shift: d_t A_z = -alpha d_z Phi_e, d_t Phi_e = -alpha c^2 d_z A_z, c = sqrt(chi / h_zz) = sqrt(gamma^zz); the fields
+// u_+/- = Phi_e +/- c A_z move outwards / inwards at alpha c. em_cpbc = 2 keeps u_+ (and both fields at the second point)
+// from the interior equations and imposes a Sommerfeld condition on u_- only:
+//   d_t u_- = -alpha c [d_z u_- + (u_- - Phi_inf) / z].
+void Spacetime::maxwell_cpbc(BSSNSlice& rhs, int res_fac, BSSNSlice* slice_ptr, const EMF em_interior_rhs[2])
+{
+    const int jN = last_active_j;
+    // E^z: its own equation at both outer points
+    rhs.states2[jN - res_fac].em.E_z = em_interior_rhs[0].E_z;
+    rhs.states2[jN].em.E_z = em_interior_rhs[1].E_z;
+    if (em_cpbc < 2)
+        return;
+
+    // gauge sector: interior equations at the second point; at the outermost point replace the incoming field only
+    rhs.states2[jN - res_fac].em.A_z = em_interior_rhs[0].A_z;
+    rhs.states2[jN - res_fac].em.Phi_e = em_interior_rhs[0].Phi_e;
+
+    const double h = dr * res_fac;
+    const int jj[5] = {jN - 4 * res_fac, jN - 3 * res_fac, jN - 2 * res_fac, jN - res_fac, jN};
+    const double z = zpos(jN);
+    double um[5];
+    for (int k = 0; k < 5; k++)
+    {
+        const State& sk = slice_ptr->states2[jj[k]];
+        const double ck = sqrt(std::max(min_chi, sk.bssn.chi) / sk.bssn.h_zz);
+        um[k] = sk.em.Phi_e - ck * sk.em.A_z;
+    }
+    const State& s = slice_ptr->states2[jN];
+    const double chi = std::max(min_chi, s.bssn.chi);
+    const double c = sqrt(chi / s.bssn.h_zz);
+    const double v = s.bssn.alpha * c;
+    // d_t c / c from the (final) metric RHS
+    const double ct_over_c = 0.5 * (rhs.states2[jN].bssn.chi / chi - rhs.states2[jN].bssn.h_zz / s.bssn.h_zz);
+    const double A = s.em.A_z;
+    const double A_t = em_interior_rhs[1].A_z, Phi_t = em_interior_rhs[1].Phi_e;
+    // d_t u_+ from the interior, d_t u_- from the Sommerfeld condition
+    const double up_t = Phi_t + c * A_t + c * ct_over_c * A;
+    const double um_t = -v * (p5_stencil(h, um[0], um[1], um[2], um[3], um[4]) + (um[4] - Phi_e_inf) / z);
+    // invert: Phi_t = (up_t + um_t) / 2, d_t (c A) = (up_t - um_t) / 2
+    rhs.states2[jN].em.Phi_e = 0.5 * (up_t + um_t);
+    rhs.states2[jN].em.A_z = (0.5 * (up_t - um_t) - c * ct_over_c * A) / c;
 }
 
 //enforce tracelessness of A
@@ -2965,6 +3027,7 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "damping_factor = ", damping_factor, quiet);
         fill_parameter(current_line, "em_damping_factor = ", em_damping_factor, quiet);
         fill_parameter(current_line, "em_damp_E = ", em_damp_E, quiet);
+        fill_parameter(current_line, "em_cpbc = ", em_cpbc, quiet);
         fill_parameter(current_line, "write_interval = ", write_interval, quiet);
         fill_parameter(current_line, "write_CN_interval = ", write_CN_interval, quiet);
         fill_parameter(current_line, "BS_resolution_factor = ", BS_resolution_factor, quiet);
