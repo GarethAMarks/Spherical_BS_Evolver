@@ -26,6 +26,8 @@ CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))          # re
 ROOT = os.environ.get('HBH_ROOT', os.path.dirname(CODE))
 RUNS, CAMPS, LOGS = (os.path.join(ROOT, d) for d in ('runs', 'campaigns', 'logs'))
 BIN = os.environ.get('SBSE_BIN', os.path.join(CODE, 'BosonStarStability.o'))
+# A campaign may name its own binary with "bin" (path relative to $HBH_ROOT, e.g. "code_nu/BosonStarStability.o" for
+# the non-uniform-grid build of branch hbh_nonuniform); runs record it in state.json, so old runs keep theirs.
 HBH_ID = os.path.join(CODE, 'charged_bs', 'hairy', 'hbh_id.py')
 FARM = os.path.dirname(os.path.abspath(__file__))
 
@@ -164,11 +166,18 @@ def make_run(c, name, p, extra_par=None):
     shutil.copy(os.path.join(FARM, c['template']), par)
     for k, v in {**c.get('par', {}), **(extra_par or {})}.items(): set_par(par, k, v)
     R, n = get_par(par, 'R'), get_par(par, 'n_gridpoints')
+    n_id = n
+    if c.get('id_n'):                                                    # non-uniform grid: ID file much finer than the
+        f = (int(c['id_n']) - 1) // (int(n) - 1)                         # x grid, read with BS_resolution_factor f
+        if f * (int(n) - 1) != int(c['id_n']) - 1 or f & (f - 1):
+            raise ValueError('id_n - 1 must be a power-of-two multiple of n_gridpoints - 1')
+        set_par(par, 'BS_resolution_factor', f); n_id = str(c['id_n'])
     r0, sig = c['pulse']
-    cmd = [sys.executable, HBH_ID, os.path.join(FARM, c['model']), '--R', R, '--n', n, '--rsf', '%.10g' % p, str(r0), str(sig)]
+    cmd = [sys.executable, HBH_ID, os.path.join(FARM, c['model']), '--R', R, '--n', n_id, '--rsf', '%.10g' % p, str(r0), str(sig)]
     with open(os.path.join(d, 'id.log'), 'w') as f:
         rc = subprocess.call(cmd, cwd=d, stdout=f, stderr=subprocess.STDOUT)
     st = {'status': 'READY' if rc == 0 else 'FAILED', 'campaign': c['name'], 'p': p, 'created': time.time()}
+    if c.get('bin'): st['bin'] = c['bin']
     if rc: st['error'] = 'hbh_id.py failed (id.log)'
     jsave(os.path.join(d, 'state.json'), st)
     log('created %s p=%.10g%s' % (name, p, '' if rc == 0 else ' (ID FAILED)'))
@@ -184,7 +193,9 @@ def start_run(name):
         os.replace(os.path.join(d, 'constraint_norms.dat'), os.path.join(d, 'cn_part%d.dat' % k))
     set_par(par, 'start_time', t0)
     out = open(os.path.join(d, 'out.log'), 'a')
-    pr = subprocess.Popen([BIN], cwd=d, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    exe = os.path.join(ROOT, st['bin']) if st.get('bin') else BIN
+    if not os.access(exe, os.X_OK): raise RuntimeError('binary not found: ' + exe)
+    pr = subprocess.Popen([exe], cwd=d, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     st.update(status='RUNNING', pid=pr.pid, host=socket.gethostname(), job=os.environ.get('SLURM_JOB_ID'),
               started=time.time(), start_time=t0, restarts=st.get('restarts', -1) + 1)
     jsave(os.path.join(d, 'state.json'), st)
@@ -230,7 +241,7 @@ def new_generation(c):
     log('%s: generation %d, bracket (%.6f, %.6f)' % (c['name'], g, lo, hi))
 
 def update_campaign(c):
-    if c.get('done'): return
+    if c.get('done') or c.get('held'): return
     recs = c['runs']
     for r in recs:                                                       # copy run outcomes into the campaign
         st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
@@ -267,6 +278,17 @@ def new_campaign(spec_file):
     c = jload(spec_file); c.setdefault('runs', []); c['gen'] = 0
     os.makedirs(CAMPS, exist_ok=True); os.makedirs(RUNS, exist_ok=True)
     if os.path.exists(camp_path(c['name'])): sys.exit('campaign exists: ' + c['name'])
+    if c.get('hold_until_done'):
+        # "hold_until_done": true waits for every campaign that existed when this one was created; a list of
+        # names waits for those. No runs are made until then (tick releases it).
+        if c['hold_until_done'] is True:
+            c['hold_until_done'] = [x['name'] for x in all_camps() if not x.get('held')]
+        c['held'] = True; jsave(camp_path(c['name']), c)
+        log('%s: held until %s are done' % (c['name'], ', '.join(c['hold_until_done']) or '(none)')); return
+    create_runs(c)
+    jsave(camp_path(c['name']), c)
+
+def create_runs(c):
     if c['type'] == 'bisect':
         new_generation(c)
     else:
@@ -274,7 +296,12 @@ def new_campaign(spec_file):
             name = '%s_%s' % (c['name'], r['tag'])
             p = r['p'] if 'p' in r else d_to_p(c, r['d'])
             make_run(c, name, p, r.get('par')); c['runs'].append({'name': name, 'gen': 0, 'p': p, 'd_target': r.get('d')})
-    jsave(camp_path(c['name']), c)
+
+def release_held(camps):
+    for c in camps.values():
+        if not c.get('held'): continue
+        if all(camps.get(n, {}).get('done', True) for n in c['hold_until_done']):
+            del c['held']; log('%s: released' % c['name']); create_runs(c)
 
 # ---------------------------------------------------------------- commands
 class Lock:
@@ -309,6 +336,8 @@ def tick(slots):
                     prune_checkpoints(d)
         for c in camps.values():
             update_campaign(c); jsave(camp_path(c['name']), c)
+        release_held(camps)
+        for c in camps.values(): jsave(camp_path(c['name']), c)
         free = slots - running
         for c in camps.values():
             for r in c['runs']:
@@ -339,7 +368,8 @@ def alldone():
 
 def status():
     for c in all_camps():
-        print('== %s (%s) %s%s' % (c['name'], c['type'], 'DONE ' if c.get('done') else '',
+        print('== %s (%s) %s%s%s' % (c['name'], c['type'], 'DONE ' if c.get('done') else '',
+                                    'HELD until %s done ' % ', '.join(c['hold_until_done']) if c.get('held') else '',
                                     'bracket (%.6f, %.6f)' % tuple(c['bracket']) if c['type'] == 'bisect' else ''))
         if c.get('note'): print('   note:', c['note'])
         for r in c['runs']:

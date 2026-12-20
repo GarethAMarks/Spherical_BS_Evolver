@@ -53,3 +53,27 @@ checkpoints are pruned to the newest two plus multiples of 500; SliceData dumps 
 | q4_Q6.1 | r_H 2.5, k 0.84441 | (0.0045, 0.0060) | |
 | q4_Q6.3 | r_H 2.5, k 0.82819 | (0.0005, 0.0033) | old +0.0018 run was still drifting at t 2570 |
 | q4_Q6.45_res | r_H 2.5, k 0.81671 | list | extremal side: p 0.008716 / 0.008550 / 0.0085103 on n 100001 and 150001 grids (resolution study, differential calibration) |
+
+## Non-uniform grid campaigns (from 2026-12-20)
+
+Gareth (12-20): new bisections run on the non-uniform grid; the campaigns above finish on the refinement-level
+(BO) grid first. Validation (cloud, 12-19): `/mnt/project-files/hairy_bh_evolution/nonuniform/README.md` in the
+project files: collapse times agree with BO to 0.3-1.2 t, converge at ~3rd order; e and M_in - Q at ~1st order.
+
+Setup on COSMA (once):
+
+    cd $HBH_ROOT && git clone -b hbh_nonuniform https://github.com/GarethAMarks/Spherical_BS_Evolver.git code_nu
+    bash code/hpc_farm/build_cosma.sh $HBH_ROOT/code_nu
+    bash code/hpc_farm/check_build_nu.sh        # ~1 min; compares t = 0..20 with the cloud run, prints PASS
+
+Campaign spec keys for these runs (see `campaigns_nu/example_q4nu_Q5.6.json`):
+
+| key | value | meaning |
+| --- | --- | --- |
+| `template` | `template_q4_nu.par` | R 240 (x extent; physical ~180 after cutoff), n 2401, grid_delta 3.89, grid_beta -0.001, cfl_dt 1, em_damping_factor 0.25, no refinement |
+| `bin` | `code_nu/BosonStarStability.o` | binary, relative to `$HBH_ROOT` (recorded per run) |
+| `id_n` | 614401 | ID written at 614401 points and read with BS_resolution_factor (id_n-1)/(n-1); a coarser file under-resolves the core |
+| `hold_until_done` | `true` | make no runs until every campaign that existed at creation is done (or a list of campaign names) |
+
+n 2401 (~6x BO speed) is enough to classify collapse vs settled; for horizon endpoints use n 4801 (`"par": {"n_gridpoints": 4801}`,
+`id_n` unchanged) and check with 9601. Calibration `cal_c`/`cal_off` carry over (NU d is within ~1e-5 of BO).
