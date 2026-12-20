@@ -59,6 +59,22 @@ Sommerfeld metric BCs, which the CPBCs replace; the CPBC gauge condition w^alpha
 alpha = 1 - c/z and differs from static RN at O((Q^2 - M^2)/z^3), i.e. it is a gauge-only effect that vanishes at extremality to
 that order.
 
+## Do the metric CPBCs need changing for the Maxwell field? (2026-12-20)
+
+No change to the conditions themselves. The Alcubierre-Torres analysis is about the principal part of the BSSN system; matter
+only enters through rho, j_z (and S_ij) as lower-order terms, and the code's Omega_- already uses the full rho (scalar +
+E^2 / 8 pi) and j_z (no Poynting flux for B = 0). What the derivation does assume is that Ham/Mom propagate as a closed
+system, which needs div T = 0 at the boundary. For the EM part, div T_EM = -F j needs the Maxwell equations *including Gauss*
+to hold there; the old Sommerfeld E^z broke both (tiny in practice: E dG / 4 pi ~ 1e-11). With em_cpbc they hold exactly.
+The remaining source of div T != 0 at the edge is the scalar fields' Sommerfeld conditions, which overwrite both phi and K_phi:
+- matter_cpbc = 1: interior equations for phi, K_phi (psi, K_psi) at the second point and for phi (psi) at the outermost
+  point, Sommerfeld on K_phi (K_psi) only. d_t phi = -2 alpha K_phi + ... then holds everywhere.
+- matter_bc_speed = 1: the Sommerfeld speed is the local radial light speed alpha sqrt(chi / h_zz) instead of 1. With speed 1
+  an outgoing pulse is reflected with amplitude ~ (1 - v) / (1 + v), v ~ 1 - 2M/z in isotropic coordinates: 5% at z = 120,
+  10% at z = 53 for M = 5.7. This was the largest boundary effect found (see the tests): it adds reflected energy to the hole.
+The CPBC gauge condition (alpha - 1)/(alpha z) and the Schwarzschild asymptotics are unaffected at the order that matters
+(RN differs at O(Q^2/z^2) in alpha, a gauge effect only).
+
 ## With a shift at the boundary (not implemented; no current run has one)
 
 E^z then moves at coordinate speed -beta: for beta > 0 it is incoming and does need data. The Gauss-preserving choice is to
