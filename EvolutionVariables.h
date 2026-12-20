@@ -509,6 +509,8 @@ class Spacetime
         double gamma_fac; //factor on gamma in the gamma-driver condition; usually 0.75
         double damping_factor; //multiplier for kreiss-oliger damping
         double em_damping_factor = -1.; //KO multiplier for the Maxwell variables only (< 0: use damping_factor)
+        int matter_cpbc = 0; //scalar-field outer BCs (needs constraint_preserving_BCs): 0 Sommerfeld on (phi, K_phi) and (psi, K_psi) at both outer points; 1 interior equations at the second point and for phi, psi at the outermost point, Sommerfeld only on K_phi, K_psi there (keeps d_t phi = -2 alpha K_phi + ... exact, so the matter equations of motion, hence div T = 0 and charge conservation, hold except in one equation at one point)
+        int matter_bc_speed = 0; //Sommerfeld speed for the scalar fields (and Maxwell with em_cpbc = 0): 0 = 1 (flat space); 1 = local radial light speed alpha sqrt(chi / h_zz) (removes the reflection of outgoing pulses, ~ (1 - v) / 2 in amplitude)
         int em_cpbc = 0; //Maxwell outer BCs (needs constraint_preserving_BCs): 0 Sommerfeld on A_z, E^z, Phi_e; 1 E^z by its own (zero-speed) equation, Sommerfeld on A_z, Phi_e; 2 as 1 + Sommerfeld only on the incoming Lorenz-gauge characteristic Phi_e - sqrt(gamma^zz) A_z
         bool em_damp_E = 1; //if 0, the Maxwell KO acts on A_z and Phi_e only (E^z is left undissipated so Gauss is not degraded)
         int write_interval;

@@ -828,6 +828,14 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
             cpbc_interior_theta_rhs[1] = rhs.theta[last_active_j];
         }
     }
+    // scalar-field interior (one-sided) RHS at the two outer points, kept by matter_cpbc > 0
+    const bool use_matter_cpbc = constraint_preserving_BCs && matter_cpbc > 0;
+    State matter_interior_rhs[2];
+    if (use_matter_cpbc)
+    {
+        matter_interior_rhs[0] = rhs.states2[last_active_j - res_fac];
+        matter_interior_rhs[1] = rhs.states2[last_active_j];
+    }
     // Maxwell interior (one-sided) RHS at the two outer points, kept by em_cpbc > 0
     const bool use_em_cpbc = charged && constraint_preserving_BCs && em_cpbc > 0;
     EMF em_interior_rhs[2];
@@ -884,13 +892,16 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
     State char_speeds{};
     double cs = sqrt(2. / s4.bssn.alpha);
     char_speeds.bssn = (BSSNState){cs, 1., 1., 1., 1., cs, 1., cs, 1.};
-    char_speeds.csf = (CSF){1., 1., 1., 1.};
+    // matter (and Maxwell) Sommerfeld speed: 1, or the local coordinate light speed alpha sqrt(chi / h_zz) (matter_bc_speed = 1);
+    // with speed 1 an outgoing pulse is partly reflected where alpha sqrt(chi / h_zz) < 1 (~ 1 - 2M/z in isotropic coordinates)
+    const double v_m = matter_bc_speed ? s4.bssn.alpha * sqrt(std::max(min_chi, s4.bssn.chi) / s4.bssn.h_zz) : 1.;
+    char_speeds.csf = (CSF){v_m, v_m, v_m, v_m};
 
     if (add_real_field)
-        char_speeds.rsf = (RSF){1., 1.};
+        char_speeds.rsf = (RSF){v_m, v_m};
 
     if (charged)
-        char_speeds.em = (EMF){1., 1., 1.};
+        char_speeds.em = (EMF){v_m, v_m, v_m};
 
     rhs.states2[last_active_j - res_fac] = (-1.) * char_speeds * ( p4_stencil(dr * res_fac, s1, s2, s3, s4, s5) 
                                          + N * (s4 - asymp_state) / r4 - asymp_deriv);
@@ -956,6 +967,20 @@ void Spacetime::sommerfeld_BC(BSSNSlice& rhs, int res_fac_outer, BSSNSlice* slic
 
     if (use_em_cpbc)
         maxwell_cpbc(rhs, res_fac, slice_ptr, em_interior_rhs);
+
+    if (use_matter_cpbc)
+    {
+        State& r4 = rhs.states2[last_active_j - res_fac];
+        State& r5 = rhs.states2[last_active_j];
+        r4.csf = matter_interior_rhs[0].csf;
+        r5.csf.phi_re = matter_interior_rhs[1].csf.phi_re;
+        r5.csf.phi_im = matter_interior_rhs[1].csf.phi_im;
+        if (add_real_field)
+        {
+            r4.rsf = matter_interior_rhs[0].rsf;
+            r5.rsf.psi = matter_interior_rhs[1].rsf.psi;
+        }
+    }
 }
 
 // Constraint-preserving outer BCs for the Maxwell field (charged = 1, em_cpbc > 0; derivation in charged_bs/maxwell_cpbc.md).
@@ -3028,6 +3053,8 @@ void Spacetime::read_parameters(bool quiet)
         fill_parameter(current_line, "em_damping_factor = ", em_damping_factor, quiet);
         fill_parameter(current_line, "em_damp_E = ", em_damp_E, quiet);
         fill_parameter(current_line, "em_cpbc = ", em_cpbc, quiet);
+        fill_parameter(current_line, "matter_cpbc = ", matter_cpbc, quiet);
+        fill_parameter(current_line, "matter_bc_speed = ", matter_bc_speed, quiet);
         fill_parameter(current_line, "write_interval = ", write_interval, quiet);
         fill_parameter(current_line, "write_CN_interval = ", write_CN_interval, quiet);
         fill_parameter(current_line, "BS_resolution_factor = ", BS_resolution_factor, quiet);
