@@ -142,6 +142,8 @@ def classify(run, c):
         tc = float(t[big[0]]); info['t_collapse'] = tc
         info['R_AH_final'] = float(R[-1]); info['Q_AH_final'] = float(cn[-1, CN_QAH])
         info['e_final'] = (R[-1] - cn[-1, CN_QAH]) ** 2 / (2 * R[-1])  # M_AH - Q_AH of the RN horizon
+        if d is not None and (info['e_final'] > 1.5 * abs(d) + 1e-4 or R[-1] > 8.):
+            info['suspect'] = 'e_final %.3g vs d %.3g, R_AH %.2f: horizon endpoint inconsistent with d' % (info['e_final'], d, R[-1])
         return ('collapsed' if t[-1] >= tc + c['post_collapse'] else 'collapsing'), info
     ts, xs = update_outer(run, c['outer_rmin'])
     sel = (ts % 250 == 0) & (ts > 0)
@@ -245,7 +247,7 @@ def update_campaign(c):
     recs = c['runs']
     for r in recs:                                                       # copy run outcomes into the campaign
         st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
-        for k in ('status', 'outcome', 'd', 't_collapse', 'e_final', 't_end'):
+        for k in ('status', 'outcome', 'd', 't_collapse', 'e_final', 't_end', 'suspect'):
             if k in st: r[k] = st[k]
     meas = [r for r in recs if r.get('d') is not None and r.get('p')]
     if len(meas) >= 2:                                                   # refine the calibration offset
@@ -259,8 +261,8 @@ def update_campaign(c):
     lo, hi = c['bracket']
     for r in cur:
         d = r.get('d', r['d_target'])
-        if r.get('outcome') == 'settled' and d > lo: lo = d
-        if r.get('outcome') == 'collapsed' and d < hi: hi = d
+        if r.get('outcome') == 'settled' and d > lo: lo = d; c['lo_tested'] = True
+        if r.get('outcome') == 'collapsed' and d < hi: hi = d; c['hi_tested'] = True
     if lo >= hi:
         c['done'] = True; c['note'] = 'inconsistent outcomes (settled above collapsed): check by hand'
         log('%s: STOPPED, %s' % (c['name'], c['note'])); return
@@ -271,7 +273,10 @@ def update_campaign(c):
         c['done'] = True; c['note'] = 'undecided runs in generation %d: check by hand' % c['gen']
         log('%s: STOPPED, %s' % (c['name'], c['note'])); return
     if hi - lo <= c['tol'] or c['gen'] >= c.get('max_gen', 6):
-        c['done'] = True; log('%s: DONE, threshold d* in (%.6f, %.6f)' % (c['name'], lo, hi)); return
+        c['done'] = True
+        untested = [s for s, k in (('lower', 'lo_tested'), ('upper', 'hi_tested')) if not c.get(k)]
+        if untested: c['note'] = '%s bracket edge never tested by a run (all runs on one side): check by hand' % ' and '.join(untested)
+        log('%s: DONE, threshold d* in (%.6f, %.6f)%s' % (c['name'], lo, hi, ' [' + c['note'] + ']' if untested else '')); return
     new_generation(c)
 
 def new_campaign(spec_file):
@@ -300,7 +305,7 @@ def create_runs(c):
 def release_held(camps):
     for c in camps.values():
         if not c.get('held'): continue
-        if all(camps.get(n, {}).get('done', True) for n in c['hold_until_done']):
+        if all(n not in camps or camps[n].get('done') for n in c['hold_until_done']):   # unfinished = no 'done' key
             del c['held']; log('%s: released' % c['name']); create_runs(c)
 
 # ---------------------------------------------------------------- commands
@@ -378,7 +383,7 @@ def status():
             t = '%8.1f' % cn[-1, 0] if cn is not None else '       -'
             R = '%6.3f' % cn[-1, CN_RAH] if cn is not None else '     -'
             d = st.get('d'); d = '%+.6f' % d if d is not None else '   ?     '
-            print('   %-24s %-8s t %s R_AH %s d %s %s' % (r['name'], st.get('status'), t, R, d, st.get('outcome', '')))
+            print('   %-24s %-8s t %s R_AH %s d %s %s%s' % (r['name'], st.get('status'), t, R, d, st.get('outcome', ''), ' SUSPECT' if st.get('suspect') else ''))
 
 if __name__ == '__main__':
     a = sys.argv[1:]
