@@ -1,0 +1,40 @@
+{
+ "pulse": [
+  30,
+  1.5
+ ],
+ "R_collapse": 5.5,
+ "post_collapse": 600,
+ "outer_rmin": 5.0,
+ "t_settle": 1000000000,
+ "settle_tol": 0.0003,
+ "t_max": 12000,
+ "type": "list",
+ "name": "drift_nu2_Q6.1",
+ "model": "models/hbh_0.08_4_2.5_0.84441_K1.pkl",
+ "cal_c": 1071.0,
+ "cal_off": -0.03912,
+ "par": {
+  "cn_zmin": 0.13
+ },
+ "p_from": "q4_Q6.1_g1_2",
+ "list": [
+  {
+   "tag": "M4801",
+   "p": null,
+   "par": {
+    "n_gridpoints": 4801
+   }
+  },
+  {
+   "tag": "M9601",
+   "p": null,
+   "par": {
+    "n_gridpoints": 9601
+   }
+  }
+ ],
+ "template": "template_q4_nu2.par",
+ "bin": "code_nu/BosonStarStability.o",
+ "id_n": 614401
+}
