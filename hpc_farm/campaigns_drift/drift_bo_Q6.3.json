@@ -1,0 +1,47 @@
+{
+ "pulse": [
+  30,
+  1.5
+ ],
+ "R_collapse": 5.5,
+ "post_collapse": 600,
+ "outer_rmin": 5.0,
+ "t_settle": 1000000000,
+ "settle_tol": 0.0003,
+ "t_max": 12000,
+ "type": "list",
+ "name": "drift_bo_Q6.3",
+ "model": "models/hbh_0.08_4_2.5_0.82819_K1.pkl",
+ "cal_c": 1055.0,
+ "cal_off": -0.05947,
+ "par": {
+  "cn_zmin": 0.13
+ },
+ "p_from": "q4_Q6.3_g1_1",
+ "list": [
+  {
+   "tag": "B075",
+   "p": null,
+   "par": {
+    "n_gridpoints": 75001
+   }
+  },
+  {
+   "tag": "B100",
+   "p": null,
+   "par": {
+    "n_gridpoints": 100001,
+    "refinement_points": "600 1200 2400 4800 24000 48000 96000"
+   }
+  },
+  {
+   "tag": "B150",
+   "p": null,
+   "par": {
+    "n_gridpoints": 150001,
+    "refinement_points": "800 1600 3200 6400 32000 64000 128000"
+   }
+  }
+ ],
+ "template": "template_q4.par"
+}
