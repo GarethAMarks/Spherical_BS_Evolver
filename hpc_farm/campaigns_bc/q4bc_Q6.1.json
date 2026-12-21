@@ -1,0 +1,30 @@
+{
+ "template": "template_q4_nu3.par",
+ "pulse": [
+  30,
+  1.5
+ ],
+ "R_collapse": 5.5,
+ "post_collapse": 300,
+ "outer_rmin": 5.0,
+ "t_settle": 5000,
+ "settle_tol": 0.0003,
+ "t_max": 12000,
+ "per_gen": 3,
+ "tol": 0.0002,
+ "max_gen": 6,
+ "name": "q4bc_Q6.1",
+ "type": "bisect",
+ "model": "models/hbh_0.08_4_2.5_0.84441_K1.pkl",
+ "cal_c": 1071.0,
+ "cal_off": -0.03912,
+ "bracket": [
+  0.003,
+  0.006
+ ],
+ "par": {
+  "cn_zmin": 0.13
+ },
+ "bin": "code_bc/BosonStarStability.o",
+ "id_n": 614401
+}
