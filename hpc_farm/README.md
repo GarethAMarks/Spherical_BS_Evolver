@@ -96,3 +96,8 @@ each model; list campaigns whose amplitudes repeat old BO runs exactly plus new 
 * Cloud check (t <= 650): R_AH and Q_AH agree with the old BO runs to 2e-5 (Q 13.2) and 7e-5 (r_H 11); the
   interior junk front stays inside the AH as on BO (the Ham L2 norm from cn_zmin includes it). Speed ~2x BO
   (r_H 11 ~20 t/min, Q 13.2 ~14 t/min per core).
+* r_H 11 correction (12-21): the first rh11nu runs all measured d ~ -3.6e-3 and none collapsed by t 7000. The old BO
+  runs (R 200) gained ~3.6e-3 of reflected outgoing-pulse mass inside z3 at t ~ 700; the speed-correct matter
+  Sommerfeld BC removes it. New calibration d = 832 p^2 - 0.069476 (window 1500..2000); rh11nu/rh11nu_f cancelled
+  (`farm.py cancel NAME`), replaced by rh11nu2/rh11nu2_f. At Q 13.2 the same effect is ~1e-4 (new d ~ old d - 1e-4),
+  and e_final = d to 1e-6.

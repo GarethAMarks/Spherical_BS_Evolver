@@ -324,6 +324,8 @@ def tick(slots):
                 d = run_dir(r['name']); st = jload(os.path.join(d, 'state.json'), {})
                 if st.get('status') != 'RUNNING': continue
                 if st.get('host') != host: continue                     # another node's run (should not happen)
+                if st.get('cancel'):                                     # farm.py cancel CAMPAIGN
+                    stop_run(r['name'], 'DONE', dict(outcome='cancelled')); log('%s: cancelled' % r['name']); continue
                 v, info = classify(d, c)
                 if v in ('collapsed', 'settled', 'timeout', 'failed'):
                     stop_run(r['name'], 'DONE' if v != 'failed' else 'FAILED',
@@ -357,6 +359,17 @@ def stopall():
                 st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
                 if st.get('status') == 'RUNNING' and st.get('host') == socket.gethostname():
                     stop_run(r['name'], 'READY'); log('%s: stopped for requeue' % r['name'])
+
+def cancel(name):
+    """Stop a campaign: READY runs are marked DONE (cancelled) now, RUNNING runs at the next tick on their node.
+    Nothing is deleted; a cancelled run can be restarted from its checkpoints by setting its status back to READY."""
+    with Lock():
+        c = jload(camp_path(name))
+        for r in c['runs']:
+            p = os.path.join(run_dir(r['name']), 'state.json'); st = jload(p, {})
+            if st.get('status') == 'READY': st.update(status='DONE', outcome='cancelled'); jsave(p, st)
+            elif st.get('status') == 'RUNNING': st['cancel'] = True; jsave(p, st)
+        c['note'] = 'cancelled by hand'; jsave(camp_path(name), c); log('%s: cancelled' % name)
 
 def reset():
     with Lock():
@@ -393,6 +406,7 @@ if __name__ == '__main__':
     elif cmd == 'tick': tick(int(a[a.index('--slots') + 1]) if '--slots' in a else 1)
     elif cmd == 'stopall': stopall()
     elif cmd == 'reset': reset()
+    elif cmd == 'cancel': cancel(a[1])
     elif cmd == 'alldone': sys.exit(0 if alldone() else 1)
     elif cmd == 'status': status()
     elif cmd == 'classify':
