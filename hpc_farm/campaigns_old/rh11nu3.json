@@ -1,0 +1,43 @@
+{
+ "template": "template_q25_nu.par",
+ "pulse": [
+  65,
+  2
+ ],
+ "model": "models/hbh_0.08_2.5_11_0.47_K1.pkl",
+ "bin": "code_bc/BosonStarStability.o",
+ "id_n": 691201,
+ "R_collapse": 25.0,
+ "R_suspect": 45.0,
+ "post_collapse": 600,
+ "outer_rmin": 15.0,
+ "outer_rmax": 60.0,
+ "t_settle": 1000000000.0,
+ "settle_tol": 0.0003,
+ "t_max": 8000,
+ "d_t0": 1500.0,
+ "d_t1": 2000.0,
+ "type": "list",
+ "cal_c": 832.0,
+ "name": "rh11nu3",
+ "cal_off": -0.06951619340288,
+ "list": [
+  {
+   "tag": "p1e5",
+   "p": 0.0091413968
+  },
+  {
+   "tag": "p3e6",
+   "p": 0.0091409367
+  },
+  {
+   "tag": "p1e6",
+   "p": 0.0091408052
+  },
+  {
+   "tag": "p3e7",
+   "p": 0.0091407591
+  }
+ ],
+ "note_targets": "targets in measured d after the -4e-5 offset seen in rh11nu2 (d = 832 p^2 - 0.069516)"
+}
