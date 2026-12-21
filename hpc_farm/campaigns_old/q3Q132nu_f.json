@@ -1,0 +1,36 @@
+{
+ "template": "template_q3_nu.par",
+ "pulse": [
+  40,
+  2
+ ],
+ "model": "models/hbh_0.08_3_2.5_0.94026_K1.pkl",
+ "bin": "code_bc/BosonStarStability.o",
+ "id_n": 460801,
+ "R_collapse": 8.0,
+ "R_suspect": 16.0,
+ "post_collapse": 600,
+ "outer_rmin": 5.0,
+ "outer_rmax": 40.0,
+ "t_settle": 16000,
+ "settle_tol": 0.0003,
+ "t_max": 18000,
+ "type": "list",
+ "cal_c": 1032.0,
+ "cal_off": -0.010193,
+ "name": "q3Q132nu_f",
+ "par": {
+  "n_gridpoints": 14401
+ },
+ "list": [
+  {
+   "tag": "p0.00145",
+   "p": 0.003352
+  },
+  {
+   "tag": "p1e4",
+   "p": 0.0031581383
+  }
+ ],
+ "note_targets": "fine grid (n 14401), d targets 0.00145, 0.0001; p0.00413/p0.00145/p0.00042 repeat old runs P132_p0.003726/.003352/.003198 exactly"
+}

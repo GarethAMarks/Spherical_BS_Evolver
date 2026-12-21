@@ -1,0 +1,63 @@
+{
+ "template": "template_q25_nu.par",
+ "pulse": [
+  65,
+  2
+ ],
+ "model": "models/hbh_0.08_2.5_11_0.47_K1.pkl",
+ "bin": "code_bc/BosonStarStability.o",
+ "id_n": 691201,
+ "R_collapse": 25.0,
+ "R_suspect": 45.0,
+ "post_collapse": 600,
+ "outer_rmin": 15.0,
+ "outer_rmax": 60.0,
+ "t_settle": 1000000000.0,
+ "settle_tol": 0.0003,
+ "t_max": 7000,
+ "d_t0": 1500.0,
+ "d_t1": 2000.0,
+ "type": "list",
+ "cal_c": 867.0,
+ "name": "rh11nu",
+ "list": [
+  {
+   "tag": "p1e4",
+   "p": 0.0089028
+  },
+  {
+   "tag": "p3e5",
+   "p": 0.0088985429
+  },
+  {
+   "tag": "p1e5",
+   "p": 0.0088972453
+  },
+  {
+   "tag": "p3e6",
+   "p": 0.0088967926
+  },
+  {
+   "tag": "p1e6",
+   "p": 0.0088966633
+  },
+  {
+   "tag": "p3e7",
+   "p": 0.008896618
+  },
+  {
+   "tag": "p1e7",
+   "p": 0.008896605
+  },
+  {
+   "tag": "m1e6",
+   "p": 0.0088965337
+  },
+  {
+   "tag": "m1e5",
+   "p": 0.0088959502
+  }
+ ],
+ "note_targets": "tags = M_in - M_in* on the old BO base grid; p1e4/p1e5/p3e6/p1e6/p3e7 repeat old runs X11_p4/F11_1e5/F11_3e6/F11_1e6/F11_3e7 exactly",
+ "cal_off": -0.0686225856963825
+}

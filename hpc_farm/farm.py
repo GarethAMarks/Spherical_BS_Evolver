@@ -100,15 +100,15 @@ def theta_profile(fn, zmax=60.):
     R = np.sqrt(hww / chi) * z
     return th, R
 
-def update_outer(run, rmin, keep_every=500):
-    """Min of R*theta_+ for rmin < R < 40 from each SliceData_T.dat dump; stored in outer.json. Dumps whose T is
+def update_outer(run, rmin, keep_every=500, rmax=40.):
+    """Min of R*theta_+ for rmin < R < rmax from each SliceData_T.dat dump; stored in outer.json. Dumps whose T is
     not a multiple of keep_every are deleted once read (they are 1-3 MB each and written every 50 t)."""
     p = os.path.join(run, 'outer.json'); ser = jload(p, {})
     for f in glob.glob(os.path.join(run, 'SliceData_*.dat')):
         T = int(re.findall(r'SliceData_(\d+)\.dat', f)[0])
         if str(T) not in ser:
             try:
-                th, R = theta_profile(f); x = R * th; m = (R > rmin) & (R < 40)
+                th, R = theta_profile(f); x = R * th; m = (R > rmin) & (R < rmax)
                 if not m.any(): continue
                 ser[str(T)] = float(np.min(x[m]))
             except Exception:
@@ -135,17 +135,17 @@ def classify(run, c):
     t = cn[:, 0]; R = cn[:, CN_RAH]
     info['t'] = float(t[-1]); info['R_AH'] = float(R[-1])
     if not np.all(np.isfinite(cn[-50:, 1])): return 'failed', info
-    d = measure_d(cn)
+    d = measure_d(cn, c.get('d_t0', 300.), c.get('d_t1', 1000.))
     if d is not None: info['d'] = d
     big = np.where((t > 100) & (R > c['R_collapse']))[0]
     if len(big):
         tc = float(t[big[0]]); info['t_collapse'] = tc
         info['R_AH_final'] = float(R[-1]); info['Q_AH_final'] = float(cn[-1, CN_QAH])
         info['e_final'] = (R[-1] - cn[-1, CN_QAH]) ** 2 / (2 * R[-1])  # M_AH - Q_AH of the RN horizon
-        if d is not None and (info['e_final'] > 1.5 * abs(d) + 1e-4 or R[-1] > 8.):
+        if d is not None and (info['e_final'] > 1.5 * abs(d) + 1e-4 or R[-1] > c.get('R_suspect', 8.)):
             info['suspect'] = 'e_final %.3g vs d %.3g, R_AH %.2f: horizon endpoint inconsistent with d' % (info['e_final'], d, R[-1])
         return ('collapsed' if t[-1] >= tc + c['post_collapse'] else 'collapsing'), info
-    ts, xs = update_outer(run, c['outer_rmin'])
+    ts, xs = update_outer(run, c['outer_rmin'], rmax=c.get('outer_rmax', 40.))
     sel = (ts % 250 == 0) & (ts > 0)
     ts, xs = ts[sel], xs[sel]
     if len(xs) >= 6:

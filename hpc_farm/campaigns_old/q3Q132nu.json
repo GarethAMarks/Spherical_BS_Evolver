@@ -1,0 +1,57 @@
+{
+ "template": "template_q3_nu.par",
+ "pulse": [
+  40,
+  2
+ ],
+ "model": "models/hbh_0.08_3_2.5_0.94026_K1.pkl",
+ "bin": "code_bc/BosonStarStability.o",
+ "id_n": 460801,
+ "R_collapse": 8.0,
+ "R_suspect": 16.0,
+ "post_collapse": 600,
+ "outer_rmin": 5.0,
+ "outer_rmax": 40.0,
+ "t_settle": 16000,
+ "settle_tol": 0.0003,
+ "t_max": 26000,
+ "type": "list",
+ "cal_c": 1032.0,
+ "cal_off": -0.010193,
+ "name": "q3Q132nu",
+ "list": [
+  {
+   "tag": "p0.00413",
+   "p": 0.003726
+  },
+  {
+   "tag": "p0.00145",
+   "p": 0.003352
+  },
+  {
+   "tag": "p0.00042",
+   "p": 0.003198
+  },
+  {
+   "tag": "p1e4",
+   "p": 0.0031581383
+  },
+  {
+   "tag": "p3e5",
+   "p": 0.0031473811
+  },
+  {
+   "tag": "p1e5",
+   "p": 0.0031443009
+  },
+  {
+   "tag": "p3e6",
+   "p": 0.0031432221
+  },
+  {
+   "tag": "m3e5",
+   "p": 0.0031381313
+  }
+ ],
+ "note_targets": "d = M(z3)-Q(z3) targets (old BO calibration): 0.00413, 0.00145, 0.000423, 0.0001, 3e-05, 1e-05, 3e-06, -3e-05; p0.00413/p0.00145/p0.00042 repeat old runs P132_p0.003726/.003352/.003198 exactly"
+}

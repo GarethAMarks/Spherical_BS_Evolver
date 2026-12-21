@@ -29,9 +29,12 @@ Layout under `$HBH_ROOT` (COSMA8: `/cosma8/data/dp128/dc-mark2/HBH`):
   the critical plateau at most 4.3); the run continues `post_collapse` t (300, or 600 for the extremal ladder) for the
   horizon-only endpoint e = M_AH - Q_AH.
 * **settled**: no collapse by `t_settle` (5000; 8000 at Q 6.3) and the outer expansion min(R theta_+), R in
-  (`outer_rmin`, 40), changes by less each 250 t over the last 1000 t, the last change below `settle_tol` (3e-4).
+  (`outer_rmin`, `outer_rmax` = 40), changes by less each 250 t over the last 1000 t, the last change below `settle_tol` (3e-4).
+* A collapse is flagged SUSPECT when e_final > 1.5|d| + 1e-4 or the final R_AH exceeds `R_suspect` (8; set it
+  above the bald RN radius of the model).
 * **timeout** at `t_max` (15000), **failed** on NaN constraints or six process deaths.
-* d = M(z3) - Q(z3) is measured as the window mean over t = 300..1000 (the pulse is fully absorbed by t ~ 250);
+* d = M(z3) - Q(z3) is measured as the window mean over t = `d_t0`..`d_t1` (300..1000; the pulse is fully absorbed by t ~ 250
+  at q-hat 4; use 1500..2000 at r_H 11, where the pulse starts outside z3 = 20);
   bisection brackets use measured d, and the calibration offset `cal_off` in d = cal_c p^2 + cal_off is refit
   from measured runs.
 
@@ -77,3 +80,19 @@ Campaign spec keys for these runs (see `campaigns_nu/example_q4nu_Q5.6.json`):
 
 n 2401 (~6x BO speed) is enough to classify collapse vs settled; for horizon endpoints use n 4801 (`"par": {"n_gridpoints": 4801}`,
 `id_n` unchanged) and check with 9601. Calibration `cal_c`/`cal_off` carry over (NU d is within ~1e-5 of BO).
+
+## Re-runs of the older q-hat 2.5 and 3 models (campaigns_old/)
+
+Nonuniform grid + cfl_dt + the Gauss/matter constraint-preserving outer BCs (binary `code_bc`), with maps fitted to
+each model; list campaigns whose amplitudes repeat old BO runs exactly plus new points closer to threshold.
+
+* `template_q25_nu.par`, r_H 11 (q-hat 2.5, k .47, M 40.9): R 540, n 10801, grid_delta 3.2, grid_beta -0.00018
+  (dz .002 at the horizon, .0033 at the hair wall z 2.66, .0044 at the final AH z 3.7; edge z 278). `id_n` 691201.
+  Fine grid n 21601. Pulse r0 65 sig 2 (areal). d window 1500..2000 t. R_collapse 25 (intermediate hairy BH R 13.9,
+  bald RN 41).
+* `template_q3_nu.par`, Q 13.2 (q-hat 3, r_H 2.5, k .94026): R 360, n 7201, grid_delta 3.2, grid_beta -0.0004
+  (dz .002 at the initial horizon rho_H .023, .0023-.006 over the AH path z .8-3.4, .018 at the wall z 9; edge z 185).
+  `id_n` 460801. Fine grid n 14401. Pulse r0 40 sig 2. R_collapse 8 (plateau R_AH ~4, bald RN 13.3).
+* Cloud check (t <= 650): R_AH and Q_AH agree with the old BO runs to 2e-5 (Q 13.2) and 7e-5 (r_H 11); the
+  interior junk front stays inside the AH as on BO (the Ham L2 norm from cn_zmin includes it). Speed ~2x BO
+  (r_H 11 ~20 t/min, Q 13.2 ~14 t/min per core).
