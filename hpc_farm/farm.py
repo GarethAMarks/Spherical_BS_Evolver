@@ -261,14 +261,16 @@ def update_campaign(c):
     lo, hi = c['bracket']
     for r in cur:
         d = r.get('d', r['d_target'])
-        if r.get('outcome') == 'settled' and d > lo: lo = d; c['lo_tested'] = True
+        below = r.get('outcome') == 'settled' or (r.get('outcome') == 'timeout' and c.get('timeout_as_below'))
+        if below and d > lo: lo = d; c['lo_tested'] = True                # timeout_as_below: no collapse by t_max counts as below
         if r.get('outcome') == 'collapsed' and d < hi: hi = d; c['hi_tested'] = True
     if lo >= hi:
         c['done'] = True; c['note'] = 'inconsistent outcomes (settled above collapsed): check by hand'
         log('%s: STOPPED, %s' % (c['name'], c['note'])); return
     c['bracket'] = [lo, hi]
     c.setdefault('history', []).append({'gen': c['gen'], 'bracket': [lo, hi]})
-    undecided = [r for r in cur if r.get('outcome') not in ('settled', 'collapsed')]
+    undecided = [r for r in cur if r.get('outcome') not in ('settled', 'collapsed') and not
+                 (r.get('outcome') == 'timeout' and c.get('timeout_as_below'))]
     if undecided:
         c['done'] = True; c['note'] = 'undecided runs in generation %d: check by hand' % c['gen']
         log('%s: STOPPED, %s' % (c['name'], c['note'])); return

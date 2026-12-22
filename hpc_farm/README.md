@@ -32,6 +32,8 @@ Layout under `$HBH_ROOT` (COSMA8: `/cosma8/data/dp128/dc-mark2/HBH`):
   (`outer_rmin`, `outer_rmax` = 40), changes by less each 250 t over the last 1000 t, the last change below `settle_tol` (3e-4).
 * A collapse is flagged SUSPECT when e_final > 1.5|d| + 1e-4 or the final R_AH exceeds `R_suspect` (8; set it
   above the bald RN radius of the model).
+* With `timeout_as_below: true` a bisection counts a run with no collapse by `t_max` as below threshold (its
+  outcome stays 'timeout', so brackets can be reclassified later). Used for q4bc9 at 9601 (t_max 12000).
 * **timeout** at `t_max` (15000), **failed** on NaN constraints or six process deaths.
 * d = M(z3) - Q(z3) is measured as the window mean over t = `d_t0`..`d_t1` (300..1000; the pulse is fully absorbed by t ~ 250
   at q-hat 4; use 1500..2000 at r_H 11, where the pulse starts outside z3 = 20);
