@@ -1,0 +1,32 @@
+{
+ "template": "template_q3_nu.par",
+ "pulse": [
+  40,
+  2
+ ],
+ "model": "models/hbh_0.08_3_2.5_0.94026_K1.pkl",
+ "bin": "code_bc/BosonStarStability.o",
+ "id_n": 460801,
+ "R_collapse": 8.0,
+ "R_suspect": 16.0,
+ "post_collapse": 600,
+ "outer_rmin": 5.0,
+ "outer_rmax": 40.0,
+ "t_settle": 1000000000.0,
+ "settle_tol": 0.0003,
+ "t_max": 30000,
+ "type": "list",
+ "cal_c": 1032.0,
+ "cal_off": -0.010193,
+ "name": "q3Q132nu_fdrift",
+ "par": {
+  "n_gridpoints": 14401
+ },
+ "list": [
+  {
+   "tag": "m3e5",
+   "p": 0.0031381313
+  }
+ ],
+ "note_targets": "drift-onset test: same p as q3Q132nu_m3e5 (d -3.7e-5, base-grid spurious collapse t 24321) on n 14401, to t 30000"
+}
