@@ -103,3 +103,35 @@ each model; list campaigns whose amplitudes repeat old BO runs exactly plus new 
   Sommerfeld BC removes it. New calibration d = 832 p^2 - 0.069476 (window 1500..2000); rh11nu/rh11nu_f cancelled
   (`farm.py cancel NAME`), replaced by rh11nu2/rh11nu2_f. At Q 13.2 the same effect is ~1e-4 (new d ~ old d - 1e-4),
   and e_final = d to 1e-6.
+
+## Bisecting directly in the pulse amplitude p
+
+The default bisection places its brackets on the measured d, which scatters by ~2e-8 between runs (partly the 10-digit
+output of M and Q), so it stops making sense below a width of ~1e-7 in d. With `"bisect_in": "p"` the bracket is
+in p itself, and only the order of the outcomes in p matters. Campaigns without this key behave exactly as before.
+
+To continue finished bisections (the old campaigns are only read; without `--write` it just prints the new spec):
+
+    python3 code/hpc_farm/farm.py extend-in-p rh11tuneP_n10801 rh11tune_n10801 --tol-d 2e-9
+    python3 code/hpc_farm/farm.py extend-in-p rh11tuneP_n10801 rh11tune_n10801 --tol-d 2e-9 --write
+
+Several old campaigns of the same model, grid and set-up can be given, separated by commas, when the bracket edges were
+tested in different ones. The bracket runs from the highest p below threshold to the lowest p that collapsed. If an old
+'settled' verdict may be premature, check it first: it fixes the lower edge.
+
+| key | meaning |
+| --- | --- |
+| `bisect_in` | `"p"`; default `"d"` |
+| `bracket_p` | [lo, hi] in p. Edges are run in generation 1 unless `lo_tested` / `hi_tested` is true |
+| `tol_p` | stop at this width in p (`extend-in-p` converts `--tol-d` with d = cal_c p^2 + cal_off; default 2e-9 in d) |
+| `max_gen` | also stops (`extend-in-p` default 8) |
+| `prior` | earlier runs (p, outcome) that count as evidence for the bracket |
+
+It stops with a note when a run collapses at a lower p than one that does not: that is the resolution floor of the
+bisection, or a wrong verdict. `bracket_p` then holds the last clean bracket and `mixed_p` the overlap. `status` and the
+campaign `history` give the smallest 1 - Q/M = e/(Q + e) of the collapsed runs, from the horizon alone.
+
+p is passed to `hbh_id.py` with 17 digits. At r_H 11 the initial data follow p smoothly, apart from jumps of ~2e-10 in
+the total mass (ODE step control), i.e. ~1e-10 in d: do not set the tolerance below that.
+
+Test (stand-in for SBSE, no build needed): `python3 hpc_farm/test_farm.py`.

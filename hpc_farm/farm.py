@@ -17,6 +17,9 @@ Commands:
   farm.py reset                       mark every RUNNING run READY (start of a new job)
   farm.py alldone                     exit 0 when no campaign has work left
   farm.py status                      print campaigns and runs
+  farm.py extend-in-p NEW OLD[,OLD2..] [--tol-d X | --tol-p X] [--per-gen K] [--max-gen N] [--write]
+                                      continue finished bisections by bisecting directly in the pulse amplitude p
+                                      (prints the new spec; --write also creates the campaign)
   farm.py classify RUNDIR             print the classifier's view of one run directory (testing)
 """
 import json, os, sys, glob, re, time, signal, subprocess, socket, math, fcntl, shutil
@@ -175,14 +178,15 @@ def make_run(c, name, p, extra_par=None):
             raise ValueError('id_n - 1 must be a power-of-two multiple of n_gridpoints - 1')
         set_par(par, 'BS_resolution_factor', f); n_id = str(c['id_n'])
     r0, sig = c['pulse']
-    cmd = [sys.executable, HBH_ID, os.path.join(FARM, c['model']), '--R', R, '--n', n_id, '--rsf', '%.10g' % p, str(r0), str(sig)]
+    pfmt = '%.17g' if in_p(c) else '%.10g'                               # 10 digits resolve p only to ~1e-12
+    cmd = [sys.executable, HBH_ID, os.path.join(FARM, c['model']), '--R', R, '--n', n_id, '--rsf', pfmt % p, str(r0), str(sig)]
     with open(os.path.join(d, 'id.log'), 'w') as f:
         rc = subprocess.call(cmd, cwd=d, stdout=f, stderr=subprocess.STDOUT)
     st = {'status': 'READY' if rc == 0 else 'FAILED', 'campaign': c['name'], 'p': p, 'created': time.time()}
     if c.get('bin'): st['bin'] = c['bin']
     if rc: st['error'] = 'hbh_id.py failed (id.log)'
     jsave(os.path.join(d, 'state.json'), st)
-    log('created %s p=%.10g%s' % (name, p, '' if rc == 0 else ' (ID FAILED)'))
+    log(('created %s p=' + pfmt + '%s') % (name, p, '' if rc == 0 else ' (ID FAILED)'))
     return st
 
 def start_run(name):
@@ -233,7 +237,107 @@ def d_to_p(c, d):
     if v <= 0: raise ValueError('target d below the unperturbed value')
     return math.sqrt(v)
 
+# Direct bisection in p ("bisect_in": "p"). The default bisection places its brackets on the measured d, which
+# scatters by ~2e-8 between runs, so it cannot narrow d much below 1e-7. Here p itself is bracketed: only the
+# order of the outcomes in p matters. Keys: bracket_p, tol_p, per_gen, max_gen, prior (earlier runs, optional).
+def in_p(c): return c.get('bisect_in', 'd') == 'p'
+
+def side(outcome, c):
+    """-1 below threshold, +1 collapsed, None undecided (same rules as the bisection in d)."""
+    if outcome == 'collapsed': return 1
+    if outcome == 'settled' or (outcome == 'timeout' and c.get('timeout_as_below')): return -1
+    return None
+
+def p_outcomes(c):
+    """(p, side) of every decided run of a campaign, with those inherited through 'prior'."""
+    out = [(r['p'], side(r.get('outcome'), c)) for r in c.get('prior', []) + c['runs']]
+    return [(p, s) for p, s in out if s is not None]
+
+def new_generation_p(c):
+    lo, hi = c['bracket_p']; k = c.get('per_gen', 3)
+    ps = [lo + (hi - lo) * i / (k + 1) for i in range(1, k + 1)]
+    if not c.get('lo_tested'): ps.insert(0, lo)                          # an edge no run has tested is run first
+    if not c.get('hi_tested'): ps.append(hi)
+    g = c.get('gen', 0) + 1; c['gen'] = g
+    for i, p in enumerate(ps, 1):
+        name = '%s_g%d_%d' % (c['name'], g, i)
+        make_run(c, name, p); c['runs'].append({'name': name, 'gen': g, 'd_target': None, 'p': p})
+    log('%s: generation %d, bracket in p (%.15g, %.15g), width %.3g' % (c['name'], g, lo, hi, hi - lo))
+
+def smallest_eps(c):
+    """Smallest 1 - Q/M = e/(Q+e) over the campaign's collapsed runs, from the horizon alone; None if there is none."""
+    eps = []
+    for r in c['runs']:
+        st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
+        if st.get('outcome') == 'collapsed' and st.get('Q_AH_final'):
+            eps.append((st['e_final'] / (st['Q_AH_final'] + st['e_final']), r['name']))
+    return min(eps) if eps else None
+
+def update_bisection_p(c):
+    cur = [r for r in c['runs'] if r['gen'] == c['gen']]
+    if not all(r.get('status') in ('DONE', 'FAILED') for r in cur): return
+    def stop(note, ok=False):
+        c['done'] = True
+        if note: c['note'] = note
+        log('%s: %s, threshold p* in (%.15g, %.15g)%s' % ((c['name'], 'DONE' if ok else 'STOPPED') + tuple(c['bracket_p']) +
+                                                       (' [%s]' % note if note else '',)))
+    bad = [r['name'] for r in cur if side(r.get('outcome'), c) is None]
+    if bad: return stop('undecided runs in generation %d (%s): check by hand' % (c['gen'], ', '.join(bad)))
+    res = p_outcomes(c)
+    below, above = [p for p, s in res if s < 0], [p for p, s in res if s > 0]
+    if not below or not above:
+        return stop('no run %s threshold, not even at the edge of the bracket: widen it' % ('below' if not below else 'above'))
+    lo, hi = max(below), min(above)
+    if lo >= hi:
+        c['mixed_p'] = [hi, lo]                                          # the last clean bracket stays in bracket_p
+        return stop('outcomes not ordered in p: a run at p = %.15g collapsed but one at %.15g did not. This is the '
+                    'resolution floor of the bisection, or a wrong verdict: check by hand' % (hi, lo))
+    c['bracket_p'] = [lo, hi]; c['lo_tested'] = c['hi_tested'] = True
+    e = smallest_eps(c)
+    c.setdefault('history', []).append({'gen': c['gen'], 'bracket_p': [lo, hi], 'eps_min': e[0] if e else None, 'eps_run': e[1] if e else None})
+    if hi - lo <= c['tol_p']: return stop('', ok=True)
+    if c['gen'] >= c.get('max_gen', 6): return stop('max_gen reached before tol_p', ok=True)
+    new_generation_p(c)
+
+def extend_in_p(new, olds, tol_d=2e-9, tol_p=None, per_gen=None, max_gen=8, write=False):
+    """Continue finished bisection(s) of one model and grid in a new campaign that bisects in p. The old campaigns are
+    only read. The bracket runs from the highest p known below threshold to the lowest p that collapsed."""
+    cs = [jload(camp_path(o)) for o in olds]
+    for o, c in zip(olds, cs):
+        if c is None: sys.exit('no such campaign: ' + o)
+        if c['type'] != 'bisect': sys.exit('%s is not a bisection' % o)
+        if not c.get('done'): sys.exit('%s is still running: extend it once it is done' % o)
+    c0 = cs[0]
+    for o, c in zip(olds, cs):                                           # outcomes are only comparable at equal set-up
+        for k in ('model', 'template', 'pulse', 'par', 'bin', 'id_n', 'R_collapse'):
+            if c.get(k) != c0.get(k): sys.exit('%s and %s differ in "%s"' % (olds[0], o, k))
+    skip = ('runs', 'gen', 'done', 'note', 'history', 'bracket', 'tol', 'cal_off', 'held', 'hold_until_done', 'lo_tested',
+            'hi_tested', 'bracket_p', 'tol_p', 'mixed_p', 'prior')
+    s = {k: v for k, v in c0.items() if k not in skip}
+    prior = {}
+    for c in cs:
+        for r in c.get('prior', []) + c['runs']:
+            if side(r.get('outcome'), c0) is not None: prior[r['name']] = {k: r.get(k) for k in ('name', 'p', 'outcome', 'd', 'e_final')}
+    s.update(name=new, bisect_in='p', prior=sorted(prior.values(), key=lambda r: r['p']), max_gen=max_gen)
+    if per_gen: s['per_gen'] = per_gen
+    res = p_outcomes({**s, 'runs': []})
+    below, above = [p for p, q in res if q < 0], [p for p, q in res if q > 0]
+    if not below or not above: sys.exit('the runs of %s are all on one side: add the campaign that tested the other edge' % ', '.join(olds))
+    lo, hi = max(below), min(above)
+    if lo >= hi: sys.exit('outcomes of %s are not ordered in p (collapse at %.15g, none at %.15g): nothing left to bisect' % (', '.join(olds), hi, lo))
+    s.update(bracket_p=[lo, hi], lo_tested=True, hi_tested=True)
+    if tol_p is None: tol_p = tol_d / (2 * c0['cal_c'] * hi)             # d = cal_c p^2 + cal_off
+    s['tol_p'] = tol_p
+    k = s.get('per_gen', 3); n = max(0, math.ceil(math.log((hi - lo) / tol_p) / math.log(k + 1) - 1e-9))
+    print(json.dumps(s, indent=1))
+    print('# bracket width %.3g in p (%.3g in d); %d generation(s) of %d runs to reach %.3g (%.3g in d)' %
+          (hi - lo, 2 * c0['cal_c'] * hi * (hi - lo), n, k, tol_p, 2 * c0['cal_c'] * hi * tol_p))
+    if n > max_gen: print('# max_gen %d stops it before that' % max_gen)
+    if not write: print('# nothing created: repeat with --write to queue it'); return
+    with Lock(): new_campaign(s)
+
 def new_generation(c):
+    if in_p(c): return new_generation_p(c)
     lo, hi = c['bracket']; k = c.get('per_gen', 3)
     g = c.get('gen', 0) + 1; c['gen'] = g
     for i in range(1, k + 1):
@@ -250,12 +354,13 @@ def update_campaign(c):
         for k in ('status', 'outcome', 'd', 't_collapse', 'e_final', 't_end', 'suspect'):
             if k in st: r[k] = st[k]
     meas = [r for r in recs if r.get('d') is not None and r.get('p')]
-    if len(meas) >= 2:                                                   # refine the calibration offset
+    if len(meas) >= 2 and 'cal_c' in c:                                                   # refine the calibration offset
         c['cal_off'] = float(np.mean([r['d'] - c['cal_c'] * r['p'] ** 2 for r in meas]))
     if c['type'] == 'list':
         if all(r.get('status') in ('DONE', 'FAILED') for r in recs): c['done'] = True; log('%s: all runs finished' % c['name'])
         return
-    # bisection
+    if in_p(c): return update_bisection_p(c)
+    # bisection in d
     cur = [r for r in recs if r['gen'] == c['gen']]
     if not all(r.get('status') in ('DONE', 'FAILED') for r in cur): return
     lo, hi = c['bracket']
@@ -281,8 +386,8 @@ def update_campaign(c):
         log('%s: DONE, threshold d* in (%.6f, %.6f)%s' % (c['name'], lo, hi, ' [' + c['note'] + ']' if untested else '')); return
     new_generation(c)
 
-def new_campaign(spec_file):
-    c = jload(spec_file); c.setdefault('runs', []); c['gen'] = 0
+def new_campaign(spec):
+    c = spec if isinstance(spec, dict) else jload(spec); c.setdefault('runs', []); c['gen'] = 0
     os.makedirs(CAMPS, exist_ok=True); os.makedirs(RUNS, exist_ok=True)
     if os.path.exists(camp_path(c['name'])): sys.exit('campaign exists: ' + c['name'])
     if c.get('hold_until_done'):
@@ -390,8 +495,10 @@ def status():
     for c in all_camps():
         print('== %s (%s) %s%s%s' % (c['name'], c['type'], 'DONE ' if c.get('done') else '',
                                     'HELD until %s done ' % ', '.join(c['hold_until_done']) if c.get('held') else '',
-                                    'bracket (%.6f, %.6f)' % tuple(c['bracket']) if c['type'] == 'bisect' else ''))
+                                    '' if c['type'] != 'bisect' else 'bracket in p (%.15g, %.15g)' % tuple(c['bracket_p']) if in_p(c)
+                                    else 'bracket (%.6f, %.6f)' % tuple(c['bracket'])))
         if c.get('note'): print('   note:', c['note'])
+        if in_p(c) and smallest_eps(c): print('   smallest 1-Q/M: %.4g (%s)' % smallest_eps(c))
         for r in c['runs']:
             st = jload(os.path.join(run_dir(r['name']), 'state.json'), {})
             cn = read_cn(run_dir(r['name']))
@@ -405,6 +512,16 @@ if __name__ == '__main__':
     if not a: sys.exit(__doc__)
     cmd = a[0]
     if cmd == 'new-campaign': new_campaign(a[1])
+    elif cmd == 'extend-in-p':
+        opt = {'--tol-d': float, '--tol-p': float, '--per-gen': int, '--max-gen': int}; kw = {}
+        rest = a[3:]
+        while rest:
+            o = rest.pop(0)
+            if o == '--write': kw['write'] = True
+            elif o in opt and rest: kw[o[2:].replace('-', '_')] = opt[o](rest.pop(0))
+            else: sys.exit('unknown or incomplete option: ' + o)
+        if len(a) < 3: sys.exit('usage: farm.py extend-in-p NEW OLD[,OLD2..] [--tol-d X | --tol-p X] [--per-gen K] [--max-gen N] [--write]')
+        extend_in_p(a[1], a[2].split(','), **kw)
     elif cmd == 'tick': tick(int(a[a.index('--slots') + 1]) if '--slots' in a else 1)
     elif cmd == 'stopall': stopall()
     elif cmd == 'reset': reset()
